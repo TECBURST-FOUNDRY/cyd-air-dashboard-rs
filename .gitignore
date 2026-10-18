@@ -1,0 +1,16 @@
+# Build output
+target/
+
+# Local secrets (template: firmware/secrets.example.toml)
+firmware/secrets.toml
+
+# Editors and OS files
+.vscode/
+.idea/
+.zed/
+.helix/
+**/*.rs.bk
+**/.DS_Store
+
+# CodeGraph index (per machine)
+.codegraph/
