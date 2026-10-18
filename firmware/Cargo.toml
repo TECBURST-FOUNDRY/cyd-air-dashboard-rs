@@ -65,6 +65,10 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
 
 critical-section = "1.2.0"
 static_cell      = "2.1.1"
+embedded-graphics = "0.8.2"
+embedded-hal-bus = "0.3"
+embedded-hal = "1"
+cyd-drivers = { version = "0.1.0", path = "../drivers" }
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
