@@ -225,7 +225,7 @@ static EN: Strings = Strings {
 
     level_names: ["FRESH AIR", "GOOD", "GETTING STUFFY", "STUFFY", "UNHEALTHY"],
     level_words: ["very good", "good", "fair", "poor", "very poor"],
-    level_advice: ["Excellent", "All fine", "Ventilate soon", "Ventilate now!", "Open the windows!"],
+    level_advice: ["Excellent", "All fine", "Ventilate soon", "Ventilate now!", "Open windows!"],
     humidity_words: ["too dry", "a bit dry", "ideal", "a bit humid", "too humid"],
     temp_words: ["cold", "cool", "comfortable", "warm", "hot"],
 
@@ -531,7 +531,7 @@ mod tests {
         assert_eq!(AirLevel::VeryGood.name(Lang::En), "FRESH AIR");
         assert_eq!(AirLevel::Moderate.name(Lang::En), "GETTING STUFFY");
         assert_eq!(AirLevel::Moderate.word(Lang::En), "fair");
-        assert_eq!(AirLevel::VeryPoor.advice(Lang::En), "Open the windows!");
+        assert_eq!(AirLevel::VeryPoor.advice(Lang::En), "Open windows!");
         assert_eq!(AirLevel::VeryPoor.word(Lang::De), "sehr schlecht");
     }
 

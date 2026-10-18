@@ -12,7 +12,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: cargo
-    directories: ["/core", "/drivers", "/firmware"]
+    directories: ["/core", "/drivers", "/ui", "/firmware"]
     target-branch: dev
     schedule:
       interval: weekly

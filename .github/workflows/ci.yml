@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [core, drivers]
+        crate: [core, drivers, ui]
     defaults:
       run:
         working-directory: ${{ matrix.crate }}

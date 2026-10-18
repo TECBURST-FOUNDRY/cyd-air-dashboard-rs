@@ -1,0 +1,152 @@
+//! What the screens show: plain data the firmware fills in.
+//!
+//! The renderer never talks to hardware or the network; the firmware turns
+//! its state into a [`View`] once per second.
+
+use cyd_core::{air::SensorState, text::Lang, time::LocalDateTime};
+use heapless::{String, Vec};
+
+/// The three screens, in tap order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Screen {
+    /// Outside, inside and the air rating.
+    #[default]
+    Overview,
+    /// Every air reading with its own rating.
+    Air,
+    /// Current weather and forecast.
+    Weather,
+}
+
+impl Screen {
+    /// The next screen when tapping.
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Overview => Self::Air,
+            Self::Air => Self::Weather,
+            Self::Weather => Self::Overview,
+        }
+    }
+
+    /// Position for the page dots.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Connection shown by the header dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Connection {
+    /// WiFi and internet work.
+    Online,
+    /// WiFi works, the internet does not.
+    Degraded,
+    /// No WiFi.
+    #[default]
+    Offline,
+}
+
+/// Temperature and humidity in the room (already corrected for self-heating).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Climate {
+    /// Degrees Celsius.
+    pub temperature: f32,
+    /// Relative humidity in percent.
+    pub humidity: f32,
+}
+
+/// The gas sensor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Air {
+    /// Operating state; only [`SensorState::Ok`] gives a rating.
+    pub state: SensorState,
+    /// Estimated CO₂ in ppm.
+    pub eco2: u16,
+    /// TVOC in ppb.
+    pub tvoc: u16,
+    /// Minutes until warm-up is over (shown while warming up).
+    pub warmup_minutes_left: u8,
+}
+
+/// Why there is no fresh weather.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeatherReason {
+    /// No WiFi.
+    NoWifi,
+    /// The API key was rejected.
+    BadKey,
+    /// The last data is too old.
+    Stale,
+    /// The last request failed.
+    Failed,
+    /// Nothing fetched yet.
+    Loading,
+}
+
+/// Next sunrise or sunset in local time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SunEvent {
+    /// `true` for sunrise, `false` for sunset.
+    pub rise: bool,
+    /// Local hour.
+    pub hour: u8,
+    /// Local minute.
+    pub minute: u8,
+}
+
+/// One forecast column (only times still ahead).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Forecast {
+    /// Local hour.
+    pub hour: u8,
+    /// Degrees Celsius.
+    pub temp: f32,
+    /// Probability of precipitation 0..=1.
+    pub pop: f32,
+    /// First two characters of the OpenWeatherMap icon code.
+    pub icon: [u8; 2],
+}
+
+/// Fresh weather data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Weather {
+    /// Degrees Celsius.
+    pub temperature: f32,
+    /// Apparent temperature.
+    pub feels_like: f32,
+    /// Relative humidity in percent.
+    pub humidity: u8,
+    /// Wind speed in m/s.
+    pub wind: f32,
+    /// Description in the display language.
+    pub description: String<48>,
+    /// Next sunrise or sunset, if known.
+    pub sun: Option<SunEvent>,
+    /// Up to four upcoming forecast times.
+    pub forecast: Vec<Forecast, 4>,
+}
+
+/// Everything one frame shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    /// Display language.
+    pub lang: Lang,
+    /// Screen to draw.
+    pub screen: Screen,
+    /// Local time, if the clock is set.
+    pub clock: Option<LocalDateTime>,
+    /// Header connection state.
+    pub connection: Connection,
+    /// Room climate, if the climate sensor delivers.
+    pub climate: Option<Climate>,
+    /// Gas sensor.
+    pub air: Air,
+    /// Weather, or why there is none (with the time of the last data).
+    pub weather: Result<Weather, (WeatherReason, Option<(u8, u8)>)>,
+    /// Place shown on the weather screen.
+    pub city: String<32>,
+    /// Red frame: the air is stuffy or worse.
+    pub alarm: bool,
+}
