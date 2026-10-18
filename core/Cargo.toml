@@ -1,0 +1,16 @@
+[package]
+name = "cyd-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+description = "Hardware-independent, no_std logic of the CYD air quality dashboard"
+repository = "https://github.com/TECBURST/cyd-air-dashboard-rs"
+readme = false
+publish = false
+
+[dependencies]
+heapless = "0.9.3"
+libm = "0.2.16"
+serde = { version = "1.0", default-features = false, features = ["derive"] }
+serde-json-core = "0.7.0"
