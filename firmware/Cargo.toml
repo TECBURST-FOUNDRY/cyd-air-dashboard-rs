@@ -25,6 +25,7 @@ log                    = "0.4.27"
 
 embassy-net = { version = "0.9.1", features = [
   "dhcpv4",
+  "dns",
   "log",
   "medium-ethernet",
   "tcp",
@@ -69,7 +70,16 @@ embedded-graphics = "0.8.2"
 embedded-hal-bus = "0.3"
 embedded-hal = "1"
 cyd-drivers = { version = "0.1.0", path = "../drivers" }
+cyd-core = { version = "0.1.0", path = "../core" }
+cyd-ui = { version = "0.1.0", path = "../ui" }
+embassy-sync = "0.8.0"
+esp-phy = { version = "0.3.0", features = ["esp32"] }
+esp-storage = { version = "0.10.0", features = ["esp32"] }
+heapless = "0.9.3"
 
+
+[build-dependencies]
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
 [profile.dev]

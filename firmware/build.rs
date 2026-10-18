@@ -1,4 +1,5 @@
 fn main() {
+    secrets::generate();
     linker_be_nice();
     check_xtensa_linker_available();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
@@ -129,4 +130,94 @@ fn linker_be_nice() {
         "cargo:rustc-link-arg=-Wl,--error-handling-script={}",
         std::env::current_exe().unwrap().display()
     );
+}
+
+/// Turns `secrets.toml` (or, without it, the example with empty values)
+/// into constants in `$OUT_DIR/secrets.rs`.
+mod secrets {
+    use std::{env, fmt::Write, fs, path::Path};
+
+    pub fn generate() {
+        println!("cargo:rerun-if-changed=secrets.toml");
+        println!("cargo:rerun-if-changed=secrets.example.toml");
+        let (file, real) = if Path::new("secrets.toml").exists() {
+            ("secrets.toml", true)
+        } else {
+            println!(
+                "cargo:warning=firmware/secrets.toml missing: building without WiFi (see secrets.example.toml)"
+            );
+            ("secrets.example.toml", false)
+        };
+        let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let doc: toml::Table = text.parse().unwrap_or_else(|e| panic!("{file}: {e}"));
+
+        let mut out = String::new();
+        out.push_str("pub const WIFI: &[Network] = &[\n");
+        if real {
+            for net in doc
+                .get("wifi")
+                .and_then(|w| w.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let ssid = string(net, "ssid", file);
+                let password = string(net, "password", file);
+                assert!(
+                    !ssid.is_empty() && ssid.len() <= 32,
+                    "{file}: an SSID has 1 to 32 bytes"
+                );
+                assert!(
+                    password.len() <= 64,
+                    "{file}: a WiFi password has at most 64 bytes"
+                );
+                writeln!(
+                    out,
+                    "    Network {{ ssid: {ssid:?}, password: {password:?} }},"
+                )
+                .unwrap();
+            }
+        }
+        out.push_str("];\n");
+
+        let owm = doc.get("openweathermap");
+        let key = owm.map(|t| string(t, "api_key", file)).unwrap_or_default();
+        writeln!(out, "pub const OPENWEATHERMAP_KEY: &str = {key:?};").unwrap();
+
+        let influx = doc.get("influxdb");
+        let get = |k| influx.map(|t| string(t, k, file)).unwrap_or_default();
+        let (url, token) = (get("url"), get("token"));
+        if token.is_empty() || !real {
+            out.push_str("pub const INFLUXDB: Option<Influx> = None;\n");
+        } else {
+            let rest = url
+                .strip_prefix("http://")
+                .unwrap_or_else(|| panic!("{file}: influxdb.url must start with http:// (no TLS)"));
+            let authority = rest.split('/').next().unwrap_or_default();
+            let (host, port) = match authority.rsplit_once(':') {
+                Some((h, p)) => (
+                    h,
+                    p.parse::<u16>()
+                        .unwrap_or_else(|_| panic!("{file}: bad port in influxdb.url")),
+                ),
+                None => (authority, 80),
+            };
+            writeln!(
+                out,
+                "pub const INFLUXDB: Option<Influx> = Some(Influx {{ host: {host:?}, port: {port}, org: {:?}, bucket: {:?}, token: {token:?} }});",
+                get("org"),
+                get("bucket"),
+            )
+            .unwrap();
+        }
+        let dest = Path::new(&env::var("OUT_DIR").unwrap()).join("secrets.rs");
+        fs::write(dest, out).unwrap();
+    }
+
+    fn string(v: &toml::Value, key: &str, file: &str) -> String {
+        match v.get(key) {
+            None => String::new(),
+            Some(toml::Value::String(s)) => s.clone(),
+            Some(_) => panic!("{file}: {key} must be a string"),
+        }
+    }
 }

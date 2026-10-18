@@ -19,9 +19,9 @@ pub const STATUS_BUSY: u8 = 0x80;
 pub const STATUS_CALIBRATED: u8 = 0x08;
 
 /// Typical conversion time from the datasheet.
-const MEASURE_MS: u32 = 80;
+pub const MEASURE_MS: u32 = 80;
 /// Extra polls of 10 ms each before giving up.
-const MAX_POLLS: u32 = 12;
+pub const MAX_POLLS: u32 = 12;
 
 /// AHT21 errors.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,17 +70,32 @@ impl<I2C: I2c> Aht21<I2C> {
         Ok(s[0])
     }
 
-    /// Triggers a measurement and returns the raw 7-byte frame (status,
-    /// humidity/temperature bits, CRC), waiting at most ~200 ms.
-    pub fn measure_raw(&mut self, delay: &mut impl DelayNs) -> Result<[u8; 7], Error<I2C::Error>> {
+    /// Starts a measurement; the frame is ready after about [`MEASURE_MS`].
+    ///
+    /// Together with [`Aht21::read_frame`] this lets an async caller wait
+    /// without blocking; [`Aht21::measure_raw`] does both with a blocking
+    /// delay.
+    pub fn trigger(&mut self) -> Result<(), Error<I2C::Error>> {
         self.i2c
             .write(ADDRESS, &[0xAC, 0x33, 0x00])
-            .map_err(Error::I2c)?;
-        delay.delay_ms(MEASURE_MS);
+            .map_err(Error::I2c)
+    }
+
+    /// Reads the 7-byte frame (status, humidity/temperature bits, CRC);
+    /// `None` while the sensor is still busy.
+    pub fn read_frame(&mut self) -> Result<Option<[u8; 7]>, Error<I2C::Error>> {
         let mut frame = [0u8; 7];
+        self.i2c.read(ADDRESS, &mut frame).map_err(Error::I2c)?;
+        Ok((frame[0] & STATUS_BUSY == 0).then_some(frame))
+    }
+
+    /// Triggers a measurement and returns the raw 7-byte frame, waiting at
+    /// most [`MEASURE_MS`] + [`MAX_POLLS`] × 10 ms.
+    pub fn measure_raw(&mut self, delay: &mut impl DelayNs) -> Result<[u8; 7], Error<I2C::Error>> {
+        self.trigger()?;
+        delay.delay_ms(MEASURE_MS);
         for _ in 0..=MAX_POLLS {
-            self.i2c.read(ADDRESS, &mut frame).map_err(Error::I2c)?;
-            if frame[0] & STATUS_BUSY == 0 {
+            if let Some(frame) = self.read_frame()? {
                 return Ok(frame);
             }
             delay.delay_ms(10);

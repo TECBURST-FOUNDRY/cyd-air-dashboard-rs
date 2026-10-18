@@ -797,6 +797,7 @@ fn reason_text(s: &Strings, reason: WeatherReason) -> &'static str {
     match reason {
         WeatherReason::NoWifi => s.reason_no_wifi,
         WeatherReason::BadKey => s.reason_bad_key,
+        WeatherReason::NoKey => s.reason_no_key,
         WeatherReason::Stale => s.reason_stale,
         WeatherReason::Failed => s.reason_failed,
         WeatherReason::Loading => s.reason_loading,

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod font;
+pub mod input;
 pub mod screens;
 pub mod theme;
 pub mod view;

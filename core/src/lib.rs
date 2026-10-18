@@ -14,7 +14,8 @@
 //!   provides the reconnect [`Backoff`](time::Backoff).
 //! * [`influx`] builds InfluxDB line protocol from the latest samples.
 //! * [`weather`] and [`location`] parse the OpenWeatherMap and ip-api.com
-//!   JSON responses.
+//!   JSON responses; [`http`] and [`sntp`] build requests and check the
+//!   replies they come in.
 //!
 //! The crate is `#![no_std]`, uses no allocator (fixed-capacity
 //! [`heapless`] types only) and contains no `unsafe` code. Timestamps are
@@ -44,9 +45,12 @@ extern crate std;
 
 pub mod aht21;
 pub mod air;
+pub mod crc;
 pub mod format;
+pub mod http;
 pub mod influx;
 pub mod location;
+pub mod sntp;
 pub mod text;
 pub mod time;
 pub mod weather;

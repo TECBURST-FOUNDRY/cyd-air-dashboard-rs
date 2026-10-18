@@ -1,3 +1,6 @@
 # Keep user/runtime configuration values in this file.
 [env]
 ESP_LOG="info"
+# Calibrate the radio fully only once; later boots restore the saved data
+# and calibrate partially (lower current peak at boot, see src/phy_cal.rs).
+ESP_PHY_CONFIG_PHY_FULL_CALIBRATION="false"

@@ -157,6 +157,8 @@ define_strings! {
     reason_no_wifi: &'static str,
     /// Weather unavailable: the API key was rejected.
     reason_bad_key: &'static str,
+    /// Weather unavailable: no API key configured.
+    reason_no_key: &'static str,
     /// Weather unavailable: the data is too old.
     reason_stale: &'static str,
     /// Weather unavailable: the last request failed.
@@ -270,6 +272,7 @@ static EN: Strings = Strings {
 
     reason_no_wifi: "no WiFi",
     reason_bad_key: "API key invalid",
+    reason_no_key: "no API key",
     reason_stale: "data too old",
     reason_failed: "fetch failed",
     reason_loading: "loading...",
@@ -353,6 +356,7 @@ static DE: Strings = Strings {
 
     reason_no_wifi: "kein WLAN",
     reason_bad_key: "API-Schlüssel ungültig",
+    reason_no_key: "kein API-Schlüssel",
     reason_stale: "Daten zu alt",
     reason_failed: "Abruf fehlgeschlagen",
     reason_loading: "wird geladen...",

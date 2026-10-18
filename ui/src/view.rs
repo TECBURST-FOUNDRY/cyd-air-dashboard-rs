@@ -77,6 +77,8 @@ pub enum WeatherReason {
     NoWifi,
     /// The API key was rejected.
     BadKey,
+    /// No API key is configured.
+    NoKey,
     /// The last data is too old.
     Stale,
     /// The last request failed.
