@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+# Runner: repository variable CI_RUNNER=tecburst-cyd-air-dashboard-rs (ARC set
+# on the kind cluster, managed in TECBURST/ci-runners). Without
+# the variable the jobs run on GitHub-hosted runners.
+#
+# Every commit is tested once on dev and reaches main by fast-forward, so
+# pushes to main skip the build jobs.
+
+jobs:
+  lint:
+    name: Lint workflows
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      # zizmor from PyPI with pinned hashes: the zizmor action needs Docker,
+      # which the self-hosted runners do not have
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: zizmor
+        run: |
+          pip install --require-hashes -r .github/requirements-lint.txt
+          zizmor --offline --format github .github/
+
+      - name: Actions pinned to commit SHAs
+        run: |
+          # only real uses: lines (at the start of a line), not this pattern
+          if grep -nE '^[[:space:]]*(- )?uses: [^.][^@]*@' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40}'; then
+            echo "::error::every action must be pinned to a full commit SHA"
+            exit 1
+          fi
+
+  host:
+    name: ${{ matrix.crate }} (host)
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [core, drivers]
+    defaults:
+      run:
+        working-directory: ${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Crate present
+        id: present
+        working-directory: .
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: |
+          if [[ -f "$CRATE/Cargo.toml" ]]; then echo "yes=true" >> "$GITHUB_OUTPUT"; else echo "yes=false" >> "$GITHUB_OUTPUT"; fi
+
+      # rustup reads the crate's rust-toolchain.toml and installs that version
+      - name: Toolchain
+        if: steps.present.outputs.yes == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: steps.present.outputs.yes == 'true'
+        with:
+          workspaces: ${{ matrix.crate }}
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+
+      - name: Format
+        if: steps.present.outputs.yes == 'true'
+        run: cargo fmt --check
+
+      - name: Clippy
+        if: steps.present.outputs.yes == 'true'
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        if: steps.present.outputs.yes == 'true'
+        run: cargo test --locked
+
+  firmware:
+    name: Firmware (xtensa-esp32)
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: esp-rs/xtensa-toolchain@ec6d36527049a7f4fb2cb0c1a644668c1bb8a2a4 # v1.7.0
+        with:
+          buildtargets: esp32
+          version: 1.97.0.0
+          ldproxy: false
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: firmware
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --release --locked -- -D warnings
+
+      - name: Build
+        run: cargo build --release --locked
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [lint, host, firmware]
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            [[ $r == success || $r == skipped ]] || { echo "::error::job ended with: $r"; exit 1; }
+          done
