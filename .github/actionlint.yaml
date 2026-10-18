@@ -1,4 +1,4 @@
 self-hosted-runner:
-  # ARC runner set (TECBURST/ci-runners)
+  # organisation ARC runner set on the Talos CI VM (TECBURST/ci-runners)
   labels:
-    - tecburst-cyd-air-dashboard-rs
+    - tecburst-ci
