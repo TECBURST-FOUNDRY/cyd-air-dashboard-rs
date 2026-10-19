@@ -1,0 +1,46 @@
+# Built-in defaults for a freshly flashed device. Copy to config.toml
+# (git-ignored), keep what you need, then build and flash.
+#
+# Everything here can also be set later on the device itself: without WiFi
+# it opens the hotspot "CYD-Air-…", otherwise the settings page is at
+# the address shown on the "Device" screen. Settings saved there win over
+# this file. Every section and key is optional.
+
+# Up to three networks; the strongest one in range is used.
+[[wifi]]
+ssid = "your-network"
+password = "your-password"
+
+[weather]
+# Free key from https://openweathermap.org/api
+api_key = ""
+
+# Leave this section out to find the location from the public IP address.
+# [location]
+# city = "Berlin"
+# latitude = 52.52
+# longitude = 13.405
+
+[display]
+language = "en"                            # "en" or "de"
+timezone = "CET-1CEST,M3.5.0,M10.5.0/3"    # POSIX TZ rule
+brightness = 70                            # percent
+night_brightness = 20                      # percent, during the quiet hours
+
+[sensor]
+# Added to the AHT21 reading to remove the self-heating of the board:
+# calibrate against a thermometer (actual - shown).
+temperature_offset = -9.8
+
+[alarm]
+buzzer = true
+touch_click = true
+quiet_from = 22    # no beeps from this hour ...
+quiet_to = 7       # ... until this hour
+
+# History for Grafana. Leave the token empty to switch it off.
+[influxdb]
+url = "http://192.168.1.10:8086"
+org = "smarthome"
+bucket = "sensors"
+token = ""

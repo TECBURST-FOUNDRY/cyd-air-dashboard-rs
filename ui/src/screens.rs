@@ -1,4 +1,5 @@
-//! The three screens.
+//! The screens: overview, air quality, weather, device, and the first-setup
+//! screen that replaces them while the device has no WiFi to join.
 //!
 //! [`Dashboard::render`] draws a [`View`]. Every changing area is a region
 //! with a hash of what it shows (text, colour, value); a region is cleared
@@ -27,8 +28,9 @@ use heapless::String;
 
 use crate::{
     font::{Align, Font, NUMBERS, SMALL, TITLE, TextStyle, draw_text},
+    qr::{draw_qr, qr_size, wifi_join},
     theme,
-    view::{Air, Climate, Connection, Screen, View, WeatherReason},
+    view::{Air, Climate, Connection, DeviceInfo, Screen, SetupInfo, View, WeatherReason},
 };
 
 const W: i32 = 320;
@@ -60,6 +62,11 @@ enum Region {
     WxDesc,
     WxDetails,
     WxForecast,
+    DevInfo,
+    DevQr,
+    DevNet,
+    SetupQr,
+    SetupSteps,
     Frame,
 }
 
@@ -98,9 +105,16 @@ impl Hasher {
     }
 }
 
+/// What is on screen: one of the four screens, or the setup screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Screen(Screen),
+    Setup,
+}
+
 /// Draw state: which screen is up and what each region shows.
 pub struct Dashboard {
-    screen: Option<Screen>,
+    screen: Option<Shown>,
     hashes: [Option<u32>; REGIONS],
     frame_on: bool,
 }
@@ -125,24 +139,32 @@ impl Dashboard {
 
     /// Draws `view`, touching only regions whose content changed.
     pub fn render<D: DrawTarget<Color = Rgb565>>(&mut self, d: &mut D, view: &View) -> Result<(), D::Error> {
-        if self.screen != Some(view.screen) {
+        let shown = if view.setup.is_some() { Shown::Setup } else { Shown::Screen(view.screen) };
+        if self.screen != Some(shown) {
             d.clear(theme::BG)?;
             self.hashes = [None; REGIONS];
             self.frame_on = false;
-            self.screen = Some(view.screen);
-            match view.screen {
-                Screen::Overview => overview_chrome(d, view.lang)?,
-                Screen::Air => air_chrome(d, view.lang)?,
-                Screen::Weather => weather_chrome(d)?,
+            self.screen = Some(shown);
+            match shown {
+                Shown::Screen(Screen::Overview) => overview_chrome(d, view.lang)?,
+                Shown::Screen(Screen::Air) => air_chrome(d, view.lang)?,
+                Shown::Screen(Screen::Weather) => weather_chrome(d)?,
+                Shown::Screen(Screen::Device) => device_chrome(d)?,
+                Shown::Setup => panel(d, 4, 34, 312, 192)?,
             }
         }
-        self.header(d, view)?;
-        match view.screen {
-            Screen::Overview => self.overview(d, view)?,
-            Screen::Air => self.air(d, view)?,
-            Screen::Weather => self.weather(d, view)?,
+        self.header(d, view, shown)?;
+        match (shown, &view.setup) {
+            (Shown::Screen(Screen::Overview), _) => self.overview(d, view)?,
+            (Shown::Screen(Screen::Air), _) => self.air(d, view)?,
+            (Shown::Screen(Screen::Weather), _) => self.weather(d, view)?,
+            (Shown::Screen(Screen::Device), _) => self.device(d, view.lang, &view.device)?,
+            (Shown::Setup, Some(setup)) => self.setup(d, view.lang, setup)?,
+            (Shown::Setup, None) => {}
         }
-        self.dots(d, view.screen)?;
+        if let Shown::Screen(screen) = shown {
+            self.dots(d, screen)?;
+        }
         self.frame(d, view.alarm)
     }
 
@@ -166,12 +188,19 @@ impl Dashboard {
 
     // ── Header ────────────────────────────────────────────────────────
 
-    fn header<D: DrawTarget<Color = Rgb565>>(&mut self, d: &mut D, view: &View) -> Result<(), D::Error> {
+    fn header<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        d: &mut D,
+        view: &View,
+        shown: Shown,
+    ) -> Result<(), D::Error> {
         let s = strings(view.lang);
-        let title = match view.screen {
-            Screen::Overview => s.title_overview,
-            Screen::Air => s.title_air,
-            Screen::Weather => s.title_weather,
+        let title = match shown {
+            Shown::Screen(Screen::Overview) => s.title_overview,
+            Shown::Screen(Screen::Air) => s.title_air,
+            Shown::Screen(Screen::Weather) => s.title_weather,
+            Shown::Screen(Screen::Device) => s.title_device,
+            Shown::Setup => s.title_setup,
         };
         if self.changed(d, Region::Title, Hasher::new().str(title), rect(4, 2, 140, 28), theme::BG)? {
             text(d, &TITLE, title, 8, 9, Align::Left, theme::HEADER, theme::BG)?;
@@ -210,8 +239,9 @@ impl Dashboard {
         if !self.changed(d, Region::Dots, hash, rect(120, DOTS_Y - 6, 80, 13), theme::BG)? {
             return Ok(());
         }
-        for i in 0..3 {
-            let center = Point::new(W / 2 - 20 + 20 * i, DOTS_Y);
+        let count = Screen::COUNT as i32;
+        for i in 0..count {
+            let center = Point::new(W / 2 - 10 * (count - 1) + 20 * i, DOTS_Y);
             if i as usize == screen.index() {
                 Circle::with_center(center, 11)
                     .into_styled(PrimitiveStyle::with_fill(theme::HEADER))
@@ -363,6 +393,172 @@ impl Dashboard {
         if self.changed(d, regions[2], hash, rect(x + 3, 104, PANEL_W - 6, 22), theme::PANEL)? {
             let shown = fit(&SMALL, info, (PANEL_W - 12) as u32);
             text(d, &SMALL, &shown, cx, 110, Align::Center, info_color, theme::PANEL)?;
+        }
+        Ok(())
+    }
+
+    // ── Device ────────────────────────────────────────────────────────
+
+    fn device<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        d: &mut D,
+        lang: Lang,
+        info: &DeviceInfo,
+    ) -> Result<(), D::Error> {
+        let s = strings(lang);
+        let linked = !info.url.is_empty();
+
+        // Texts beside the QR code. Drawn before the QR region, which spans
+        // the whole panel while there is no address and shows the message.
+        let hash = Hasher::new().str(&info.url).str(s.device_heading).str(s.device_hint);
+        if self.changed(d, Region::DevInfo, hash, rect(DEV_TEXT_X - 4, 38, 180, 120), theme::PANEL)? && linked
+        {
+            text(d, &TITLE, s.device_heading, DEV_TEXT_X, 46, Align::Left, theme::TEXT, theme::PANEL)?;
+            let (l1, l2): (String<64>, String<64>) =
+                format::wrap_two_lines(s.device_hint, DEV_TEXT_W, |t| SMALL.width(t));
+            text(d, &SMALL, &l1, DEV_TEXT_X, 76, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
+            text(d, &SMALL, &l2, DEV_TEXT_X, 94, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
+            // The address in big letters, without "http://" and the final
+            // slash; every browser accepts it that way. Falls back to the
+            // small font when it is too long for the big one.
+            let short = display_url(&info.url);
+            if TITLE.width(short) <= DEV_TEXT_W {
+                text(d, &TITLE, short, DEV_TEXT_X, 124, Align::Left, theme::HEADER, theme::PANEL)?;
+            } else {
+                text(
+                    d,
+                    &SMALL,
+                    &fit(&SMALL, short, DEV_TEXT_W),
+                    DEV_TEXT_X,
+                    126,
+                    Align::Left,
+                    theme::HEADER,
+                    theme::PANEL,
+                )?;
+            }
+        }
+
+        let hash = Hasher::new().str(&info.url).num(i32::from(linked)).str(if linked {
+            ""
+        } else {
+            s.device_no_wifi
+        });
+        let area = if linked { rect(8, 38, 120, 120) } else { rect(8, 38, 304, 120) };
+        if self.changed(d, Region::DevQr, hash, area, theme::PANEL)? {
+            if linked {
+                let size = qr_size(&info.url, DEV_QR_MAX);
+                let offset = ((DEV_QR_MAX - size) / 2) as i32;
+                draw_qr(d, &info.url, Point::new(10 + offset, 40 + offset), DEV_QR_MAX)?;
+            } else {
+                let (l1, l2): (String<64>, String<64>) =
+                    format::wrap_two_lines(s.device_no_wifi, 290, |t| TITLE.width(t));
+                text(d, &TITLE, &l1, W / 2, 84, Align::Center, theme::WARN, theme::PANEL)?;
+                text(d, &TITLE, &l2, W / 2, 110, Align::Center, theme::WARN, theme::PANEL)?;
+            }
+        }
+
+        // Network, signal, firmware
+        let network: &str = if info.network.is_empty() { "--" } else { &info.network };
+        let (signal, signal_color): (String<48>, Rgb565) = match info.rssi {
+            Some(rssi) => {
+                let (word, color) = signal_quality(s, rssi);
+                let mut t = String::new();
+                let _ = write!(t, "{}{} ({} dBm)", s.signal_prefix, word, rssi);
+                (t, color)
+            }
+            None => {
+                let mut t = String::new();
+                let _ = write!(t, "{}--", s.signal_prefix);
+                (t, theme::TEXT_DIM)
+            }
+        };
+        let hash = Hasher::new()
+            .str(network)
+            .str(&signal)
+            .color(signal_color)
+            .str(info.version)
+            .str(s.device_network)
+            .str(s.device_version);
+        if self.changed(d, Region::DevNet, hash, rect(8, 168, 304, 54), theme::PANEL)? {
+            let prefix_w = SMALL.width(s.device_network);
+            text(d, &SMALL, s.device_network, 12, 176, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
+            let name = fit(&SMALL, network, 296 - prefix_w);
+            text(d, &SMALL, &name, 12 + prefix_w as i32, 176, Align::Left, theme::TEXT, theme::PANEL)?;
+
+            text(d, &SMALL, &signal, 12, 202, Align::Left, signal_color, theme::PANEL)?;
+            let mut version: String<48> = String::new();
+            let _ = write!(version, "{}{}", s.device_version, info.version);
+            text(d, &SMALL, &version, 308, 202, Align::Right, theme::TEXT_DIM, theme::PANEL)?;
+        }
+        Ok(())
+    }
+
+    // ── Setup ─────────────────────────────────────────────────────────
+
+    fn setup<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        d: &mut D,
+        lang: Lang,
+        info: &SetupInfo,
+    ) -> Result<(), D::Error> {
+        let s = strings(lang);
+
+        let hash = Hasher::new().str(&info.ssid);
+        if self.changed(d, Region::SetupQr, hash, rect(8, 38, 128, 184), theme::PANEL)? {
+            let join = wifi_join(&info.ssid);
+            let size = qr_size(&join, SETUP_QR_MAX);
+            let top = 38 + ((184 - size as i32) / 2).max(0);
+            let left = 8 + ((128 - size as i32) / 2).max(0);
+            draw_qr(d, &join, Point::new(left, top), SETUP_QR_MAX)?;
+        }
+
+        let hash = Hasher::new()
+            .str(&info.ssid)
+            .str(&info.url)
+            .str(s.setup_step_join)
+            .str(s.setup_step_open)
+            .str(s.setup_step_enter);
+        if self.changed(d, Region::SetupSteps, hash, rect(138, 38, 174, 184), theme::PANEL)? {
+            // Each step: a label of one or two lines and, for the first two,
+            // a value in bold below it. Stacked with equal gaps and centred
+            // vertically in the panel.
+            let value_1: String<64> = fit(&TITLE, &info.ssid, SETUP_TEXT_W);
+            let value_2: String<64> = fit(&TITLE, display_url(&info.url), SETUP_TEXT_W);
+            let steps: [(&str, Option<&str>); 3] = [
+                (s.setup_step_join, Some(&value_1)),
+                (s.setup_step_open, Some(&value_2)),
+                (s.setup_step_enter, None),
+            ];
+            let wrapped = steps.map(|(label, value)| {
+                let (l1, l2) = format::wrap_two_lines::<64>(label, SETUP_TEXT_W, |t| SMALL.width(t));
+                (l1, l2, value)
+            });
+            // Offsets of the cap tops from the start of the block.
+            let layout = |start: i32| {
+                let mut y = start;
+                let mut rows = [(0, 0, 0); 3];
+                for (row, (_, l2, value)) in rows.iter_mut().zip(&wrapped) {
+                    let second = y + 18;
+                    let mut end = if l2.is_empty() { y + 11 } else { second + 11 };
+                    let value_y = end + 8;
+                    if value.is_some() {
+                        end = value_y + 14;
+                    }
+                    *row = (y, second, value_y);
+                    y = end + 26;
+                }
+                (rows, y - 26 - start)
+            };
+            let (_, height) = layout(0);
+            let (rows, _) = layout(38 + (184 - height) / 2);
+            for (n, ((l1, l2, value), (y, second, value_y))) in wrapped.iter().zip(rows).enumerate() {
+                step_badge(d, n as u8 + 1, y)?;
+                text(d, &SMALL, l1, SETUP_TEXT_X, y, Align::Left, theme::TEXT, theme::PANEL)?;
+                text(d, &SMALL, l2, SETUP_TEXT_X, second, Align::Left, theme::TEXT, theme::PANEL)?;
+                if let Some(value) = value {
+                    text(d, &TITLE, value, SETUP_TEXT_X, value_y, Align::Left, theme::HEADER, theme::PANEL)?;
+                }
+            }
         }
         Ok(())
     }
@@ -633,6 +829,13 @@ const SCALE_W: i32 = 195;
 const GRID_Y: i32 = 88;
 const CELL_W: i32 = 156;
 const CELL_H: i32 = 68;
+const DEV_QR_MAX: u32 = 116;
+const DEV_TEXT_X: i32 = 138;
+const DEV_TEXT_W: u32 = 172;
+const SETUP_QR_MAX: u32 = 124;
+const SETUP_BADGE_X: i32 = 150;
+const SETUP_TEXT_X: i32 = 168;
+const SETUP_TEXT_W: u32 = 144;
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle {
     Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32))
@@ -668,6 +871,20 @@ fn air_chrome<D: DrawTarget<Color = Rgb565>>(d: &mut D, lang: Lang) -> Result<()
 fn weather_chrome<D: DrawTarget<Color = Rgb565>>(d: &mut D) -> Result<(), D::Error> {
     panel(d, 4, 116, 312, 28)?;
     panel(d, 4, 148, 312, 78)
+}
+
+fn device_chrome<D: DrawTarget<Color = Rgb565>>(d: &mut D) -> Result<(), D::Error> {
+    panel(d, 4, 34, 312, 126)?;
+    panel(d, 4, 164, 312, 62)
+}
+
+/// Numbered badge left of a step whose first line has its cap top at `cap_y`.
+fn step_badge<D: DrawTarget<Color = Rgb565>>(d: &mut D, n: u8, cap_y: i32) -> Result<(), D::Error> {
+    let center = Point::new(SETUP_BADGE_X, cap_y + 5);
+    Circle::with_center(center, 20).into_styled(PrimitiveStyle::with_fill(theme::HEADER)).draw(d)?;
+    let mut digit: String<4> = String::new();
+    let _ = write!(digit, "{n}");
+    text(d, &SMALL, &digit, center.x, cap_y, Align::Center, theme::BG, theme::HEADER)
 }
 
 fn scale_labels<D: DrawTarget<Color = Rgb565>>(
@@ -763,6 +980,23 @@ fn text<D: DrawTarget<Color = Rgb565>>(
     let cap_top = font.glyph('8').map_or(0, |g| g.top);
     let style = TextStyle { font, color, background, align };
     draw_text(d, s, x, cap_y - cap_top, &style).map(|_| ())
+}
+
+/// The address as people type it: no scheme, no final slash.
+fn display_url(url: &str) -> &str {
+    let url = url.strip_prefix("http://").unwrap_or(url);
+    url.strip_suffix('/').unwrap_or(url)
+}
+
+/// Signal word and colour for an RSSI in dBm.
+fn signal_quality(s: &Strings, rssi: i8) -> (&'static str, Rgb565) {
+    if rssi >= -60 {
+        (s.signal_words[0], theme::GOOD)
+    } else if rssi >= -70 {
+        (s.signal_words[1], theme::MODERATE)
+    } else {
+        (s.signal_words[2], theme::WARN)
+    }
 }
 
 fn fit(font: &Font, s: &str, max_width: u32) -> String<64> {

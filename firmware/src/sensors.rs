@@ -2,7 +2,7 @@
 //! alarm decision.
 
 use crate::{
-    clock, config,
+    clock, config, settings,
     state::{READINGS, Readings, SOUND, Sound, WAKE},
 };
 use core::cell::RefCell;
@@ -65,7 +65,12 @@ pub async fn run(i2c: I2c<'static, Blocking>) {
             humidity_valid: climate.is_some(),
         };
         let hour = clock::local_now().map(|t| t.hour);
-        if alarm.update(input, Instant::now().as_millis(), hour, config::ALARM) {
+        if alarm.update(
+            input,
+            Instant::now().as_millis(),
+            hour,
+            settings::alarm_config(),
+        ) {
             SOUND.signal(Sound::Alarm);
             WAKE.signal(());
         }
@@ -123,7 +128,7 @@ async fn read_climate(aht: &mut Aht21<Bus<'_>>) -> Option<ClimateReading> {
 /// Removes the self-heating: same air, but the sensor is warmer, so the
 /// relative humidity is converted to room temperature too.
 fn correct(raw: ClimateReading) -> Climate {
-    let temperature = raw.temperature + config::INDOOR_TEMP_OFFSET;
+    let temperature = raw.temperature + settings::with(|s| s.temp_offset);
     Climate {
         temperature,
         humidity: air::compensate_humidity(raw.humidity, raw.temperature, temperature),

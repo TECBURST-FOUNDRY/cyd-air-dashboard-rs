@@ -3,7 +3,10 @@
 use cyd_core::{air::SensorState, text::Lang, time::LocalDateTime};
 use cyd_ui::{
     screens::Dashboard,
-    view::{Air, Climate, Connection, Forecast, Screen, SunEvent, View, Weather, WeatherReason},
+    view::{
+        Air, Climate, Connection, DeviceInfo, Forecast, Screen, SetupInfo, SunEvent, View, Weather,
+        WeatherReason,
+    },
 };
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*, primitives::Rectangle};
 use heapless::{String, Vec};
@@ -70,18 +73,92 @@ fn view(lang: Lang, screen: Screen) -> View {
         }),
         city: s("Berlin"),
         alarm: false,
+        device: DeviceInfo {
+            url: s("http://192.168.1.50/"),
+            network: s("Home WiFi"),
+            rssi: Some(-55),
+            version: "0.3.0",
+        },
+        setup: None,
     }
+}
+
+fn setup_view(lang: Lang) -> View {
+    let mut v = view(lang, Screen::Overview);
+    v.setup = Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") });
+    v
 }
 
 #[test]
 fn every_screen_renders_in_every_language() {
     for lang in [Lang::En, Lang::De] {
-        for screen in [Screen::Overview, Screen::Air, Screen::Weather] {
+        for screen in [Screen::Overview, Screen::Air, Screen::Weather, Screen::Device] {
             let mut d = Counter { pixels: 0 };
             Dashboard::new().render(&mut d, &view(lang, screen)).unwrap();
             assert!(d.pixels >= 320 * 240, "{lang:?} {screen:?} drew {}", d.pixels);
         }
+        let mut d = Counter { pixels: 0 };
+        Dashboard::new().render(&mut d, &setup_view(lang)).unwrap();
+        assert!(d.pixels >= 320 * 240, "{lang:?} setup drew {}", d.pixels);
     }
+}
+
+#[test]
+fn tapping_through_the_screens_visits_all_four() {
+    let mut screen = Screen::Overview;
+    let mut seen = std::vec![screen];
+    for _ in 0..4 {
+        screen = screen.next();
+        seen.push(screen);
+    }
+    assert_eq!(seen, [Screen::Overview, Screen::Air, Screen::Weather, Screen::Device, Screen::Overview]);
+}
+
+#[test]
+fn unchanged_device_and_setup_views_draw_nothing() {
+    for v in [view(Lang::De, Screen::Device), setup_view(Lang::De)] {
+        let mut dash = Dashboard::new();
+        dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
+        let mut again = Counter { pixels: 0 };
+        dash.render(&mut again, &v).unwrap();
+        assert_eq!(again.pixels, 0);
+    }
+}
+
+#[test]
+fn device_screen_without_an_address_renders_and_recovers() {
+    let mut dash = Dashboard::new();
+    let mut v = view(Lang::En, Screen::Device);
+    dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
+    v.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.3.0" };
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &v).unwrap();
+    assert!(d.pixels > 0);
+    // Connecting again redraws the code
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &view(Lang::En, Screen::Device)).unwrap();
+    assert!(d.pixels > 116 * 116, "drew {}", d.pixels);
+}
+
+#[test]
+fn a_changed_signal_redraws_the_network_lines_but_not_the_qr_code() {
+    let mut dash = Dashboard::new();
+    let mut v = view(Lang::En, Screen::Device);
+    dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
+    v.device.rssi = Some(-75);
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &v).unwrap();
+    // The bottom panel's text area is about 16 000 pixels; the code alone 13 500.
+    assert!(d.pixels > 0 && d.pixels < 25_000, "redrew {} pixels", d.pixels);
+}
+
+#[test]
+fn leaving_setup_returns_to_the_selected_screen() {
+    let mut dash = Dashboard::new();
+    dash.render(&mut Counter { pixels: 0 }, &setup_view(Lang::En)).unwrap();
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &view(Lang::En, Screen::Overview)).unwrap();
+    assert!(d.pixels >= 320 * 240);
 }
 
 #[test]
@@ -108,7 +185,7 @@ fn a_changed_value_redraws_only_its_region() {
 #[test]
 fn missing_data_and_sensor_states_render() {
     for state in [SensorState::WarmUp, SensorState::StartUp, SensorState::Invalid, SensorState::Missing] {
-        for screen in [Screen::Overview, Screen::Air, Screen::Weather] {
+        for screen in [Screen::Overview, Screen::Air, Screen::Weather, Screen::Device] {
             let mut v = view(Lang::De, screen);
             v.air.state = state;
             v.climate = None;

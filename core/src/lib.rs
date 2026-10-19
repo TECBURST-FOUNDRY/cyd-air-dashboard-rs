@@ -15,7 +15,14 @@
 //! * [`influx`] builds InfluxDB line protocol from the latest samples.
 //! * [`weather`] and [`location`] parse the OpenWeatherMap and ip-api.com
 //!   JSON responses; [`http`] and [`sntp`] build requests and check the
-//!   replies they come in.
+//!   replies they come in. [`http`] also parses the requests of the settings
+//!   web server and writes its responses.
+//! * [`settings`] holds everything the user can change, validates it and
+//!   encodes it for the two alternating flash slots.
+//! * [`form`] applies a submitted settings form to the settings; [`web`]
+//!   renders the settings page that form comes from.
+//! * [`dns`] answers DNS queries with the device's own address while the
+//!   setup hotspot is open (captive portal).
 //!
 //! The crate is `#![no_std]`, uses no allocator (fixed-capacity
 //! [`heapless`] types only) and contains no `unsafe` code. Timestamps are
@@ -46,13 +53,17 @@ extern crate std;
 pub mod aht21;
 pub mod air;
 pub mod crc;
+pub mod dns;
+pub mod form;
 pub mod format;
 pub mod http;
 pub mod influx;
 pub mod location;
+pub mod settings;
 pub mod sntp;
 pub mod text;
 pub mod time;
 pub mod weather;
+pub mod web;
 
 mod json;

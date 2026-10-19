@@ -1,5 +1,5 @@
 fn main() {
-    secrets::generate();
+    defaults::generate();
     linker_be_nice();
     check_xtensa_linker_available();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
@@ -132,92 +132,157 @@ fn linker_be_nice() {
     );
 }
 
-/// Turns `secrets.toml` (or, without it, the example with empty values)
-/// into constants in `$OUT_DIR/secrets.rs`.
-mod secrets {
+/// Turns the optional `config.toml` into `$OUT_DIR/defaults.rs`: the
+/// settings a freshly flashed device starts with. Values are checked here;
+/// error messages name the key, never the value (it may be a secret).
+mod defaults {
     use std::{env, fmt::Write, fs, path::Path};
 
+    const FILE: &str = "config.toml";
+
     pub fn generate() {
-        println!("cargo:rerun-if-changed=secrets.toml");
-        println!("cargo:rerun-if-changed=secrets.example.toml");
-        let (file, real) = if Path::new("secrets.toml").exists() {
-            ("secrets.toml", true)
+        println!("cargo:rerun-if-changed={FILE}");
+        let doc: toml::Table = if Path::new(FILE).exists() {
+            let text = fs::read_to_string(FILE).unwrap_or_else(|e| panic!("{FILE}: {e}"));
+            text.parse().unwrap_or_else(|e| panic!("{FILE}: {e}"))
         } else {
             println!(
-                "cargo:warning=firmware/secrets.toml missing: building without WiFi (see secrets.example.toml)"
+                "cargo:warning=firmware/{FILE} missing: the device starts unconfigured and opens its setup hotspot"
             );
-            ("secrets.example.toml", false)
+            toml::Table::new()
         };
-        let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
-        let doc: toml::Table = text.parse().unwrap_or_else(|e| panic!("{file}: {e}"));
 
-        let mut out = String::new();
-        out.push_str("pub const WIFI: &[Network] = &[\n");
-        if real {
-            for net in doc
-                .get("wifi")
-                .and_then(|w| w.as_array())
-                .into_iter()
-                .flatten()
-            {
-                let ssid = string(net, "ssid", file);
-                let password = string(net, "password", file);
-                assert!(
-                    !ssid.is_empty() && ssid.len() <= 32,
-                    "{file}: an SSID has 1 to 32 bytes"
-                );
-                assert!(
-                    password.len() <= 64,
-                    "{file}: a WiFi password has at most 64 bytes"
-                );
-                writeln!(
+        let mut out = String::from(concat!(
+            "#[allow(unused_mut, clippy::let_and_return, reason = \"depends on config.toml\")]\n",
+            "pub fn settings() -> Settings {\n    let mut s = Settings::default();\n",
+        ));
+        for net in doc
+            .get("wifi")
+            .and_then(|w| w.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let ssid = string(Some(net), "wifi.ssid", "ssid", 32).unwrap_or_default();
+            let password = string(Some(net), "wifi.password", "password", 64).unwrap_or_default();
+            assert!(!ssid.is_empty(), "{FILE}: wifi.ssid is empty");
+            writeln!(out, "    network(&mut s, {ssid:?}, {password:?});").unwrap();
+        }
+        let weather = doc.get("weather");
+        if let Some(key) = string(weather, "weather.api_key", "api_key", 64) {
+            writeln!(out, "    s.owm_key = text({key:?});").unwrap();
+        }
+        if let Some(loc) = doc.get("location") {
+            let city = string(Some(loc), "location.city", "city", 32).unwrap_or_default();
+            let lat = float(Some(loc), "location.latitude", "latitude", -90.0, 90.0);
+            let lon = float(Some(loc), "location.longitude", "longitude", -180.0, 180.0);
+            match (city.is_empty(), lat, lon) {
+                (false, Some(lat), Some(lon)) => writeln!(
                     out,
-                    "    Network {{ ssid: {ssid:?}, password: {password:?} }},"
+                    "    s.location = Location::Fixed {{ city: text({city:?}), latitude: {lat:?}, longitude: {lon:?} }};"
                 )
-                .unwrap();
+                .unwrap(),
+                _ => panic!("{FILE}: [location] needs city, latitude and longitude (or leave it out)"),
             }
         }
-        out.push_str("];\n");
-
-        let owm = doc.get("openweathermap");
-        let key = owm.map(|t| string(t, "api_key", file)).unwrap_or_default();
-        writeln!(out, "pub const OPENWEATHERMAP_KEY: &str = {key:?};").unwrap();
-
-        let influx = doc.get("influxdb");
-        let get = |k| influx.map(|t| string(t, k, file)).unwrap_or_default();
-        let (url, token) = (get("url"), get("token"));
-        if token.is_empty() || !real {
-            out.push_str("pub const INFLUXDB: Option<Influx> = None;\n");
-        } else {
-            let rest = url
-                .strip_prefix("http://")
-                .unwrap_or_else(|| panic!("{file}: influxdb.url must start with http:// (no TLS)"));
-            let authority = rest.split('/').next().unwrap_or_default();
-            let (host, port) = match authority.rsplit_once(':') {
-                Some((h, p)) => (
-                    h,
-                    p.parse::<u16>()
-                        .unwrap_or_else(|_| panic!("{file}: bad port in influxdb.url")),
-                ),
-                None => (authority, 80),
-            };
-            writeln!(
-                out,
-                "pub const INFLUXDB: Option<Influx> = Some(Influx {{ host: {host:?}, port: {port}, org: {:?}, bucket: {:?}, token: {token:?} }});",
-                get("org"),
-                get("bucket"),
-            )
-            .unwrap();
+        let display = doc.get("display");
+        match string(display, "display.language", "language", 2).as_deref() {
+            None | Some("en") => {}
+            Some("de") => out.push_str("    s.lang = Lang::De;\n"),
+            Some(_) => panic!("{FILE}: display.language is \"en\" or \"de\""),
         }
-        let dest = Path::new(&env::var("OUT_DIR").unwrap()).join("secrets.rs");
+        if let Some(tz) = string(display, "display.timezone", "timezone", 64) {
+            writeln!(out, "    s.timezone = text({tz:?});").unwrap();
+        }
+        if let Some(v) = int(display, "display.brightness", "brightness", 5, 100) {
+            writeln!(out, "    s.brightness = {v};").unwrap();
+        }
+        if let Some(v) = int(
+            display,
+            "display.night_brightness",
+            "night_brightness",
+            0,
+            100,
+        ) {
+            writeln!(out, "    s.night_brightness = {v};").unwrap();
+        }
+        if let Some(v) = float(
+            doc.get("sensor"),
+            "sensor.temperature_offset",
+            "temperature_offset",
+            -20.0,
+            20.0,
+        ) {
+            writeln!(out, "    s.temp_offset = {v:?};").unwrap();
+        }
+        let alarm = doc.get("alarm");
+        if let Some(v) = boolean(alarm, "alarm.buzzer", "buzzer") {
+            writeln!(out, "    s.buzzer = {v};").unwrap();
+        }
+        if let Some(v) = boolean(alarm, "alarm.touch_click", "touch_click") {
+            writeln!(out, "    s.touch_click = {v};").unwrap();
+        }
+        if let Some(v) = int(alarm, "alarm.quiet_from", "quiet_from", 0, 23) {
+            writeln!(out, "    s.quiet_from = {v};").unwrap();
+        }
+        if let Some(v) = int(alarm, "alarm.quiet_to", "quiet_to", 0, 23) {
+            writeln!(out, "    s.quiet_to = {v};").unwrap();
+        }
+        let influx = doc.get("influxdb");
+        for (key, cap, field) in [
+            ("url", 96, "url"),
+            ("org", 32, "org"),
+            ("bucket", 32, "bucket"),
+            ("token", 128, "token"),
+        ] {
+            if let Some(v) = string(influx, &format!("influxdb.{key}"), key, cap) {
+                writeln!(out, "    s.influx.{field} = text({v:?});").unwrap();
+            }
+        }
+        out.push_str("    s\n}\n");
+        let dest = Path::new(&env::var("OUT_DIR").unwrap()).join("defaults.rs");
         fs::write(dest, out).unwrap();
     }
 
-    fn string(v: &toml::Value, key: &str, file: &str) -> String {
-        match v.get(key) {
-            None => String::new(),
-            Some(toml::Value::String(s)) => s.clone(),
-            Some(_) => panic!("{file}: {key} must be a string"),
+    fn string(table: Option<&toml::Value>, name: &str, key: &str, max: usize) -> Option<String> {
+        match table?.get(key)? {
+            toml::Value::String(s) => {
+                assert!(s.len() <= max, "{FILE}: {name} is longer than {max} bytes");
+                Some(s.clone())
+            }
+            _ => panic!("{FILE}: {name} must be a string"),
+        }
+    }
+
+    fn int(table: Option<&toml::Value>, name: &str, key: &str, min: i64, max: i64) -> Option<i64> {
+        match table?.get(key)? {
+            toml::Value::Integer(v) if (min..=max).contains(v) => Some(*v),
+            _ => panic!("{FILE}: {name} must be a whole number from {min} to {max}"),
+        }
+    }
+
+    fn float(
+        table: Option<&toml::Value>,
+        name: &str,
+        key: &str,
+        min: f64,
+        max: f64,
+    ) -> Option<f32> {
+        let v = match table?.get(key)? {
+            toml::Value::Float(v) => *v,
+            toml::Value::Integer(v) => *v as f64,
+            _ => panic!("{FILE}: {name} must be a number"),
+        };
+        assert!(
+            (min..=max).contains(&v),
+            "{FILE}: {name} must be from {min} to {max}"
+        );
+        Some(v as f32)
+    }
+
+    fn boolean(table: Option<&toml::Value>, name: &str, key: &str) -> Option<bool> {
+        match table?.get(key)? {
+            toml::Value::Boolean(v) => Some(*v),
+            _ => panic!("{FILE}: {name} must be true or false"),
         }
     }
 }

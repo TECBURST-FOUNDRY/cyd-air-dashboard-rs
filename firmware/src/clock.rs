@@ -1,6 +1,6 @@
 //! Wall clock: Unix time from the network, kept by the monotonic timer.
 
-use crate::{config, state::Shared};
+use crate::{settings, state::Shared};
 use cyd_core::time::{LocalDateTime, TzRule};
 use embassy_time::Instant;
 
@@ -23,7 +23,7 @@ pub fn unix_now() -> Option<i64> {
 /// The configured time zone (UTC if the rule does not parse).
 #[must_use]
 pub fn zone() -> TzRule {
-    TzRule::parse(config::TIMEZONE).unwrap_or(TzRule::fixed(0))
+    settings::with(|s| TzRule::parse(&s.timezone)).unwrap_or(TzRule::fixed(0))
 }
 
 /// Current local time, if the clock was set.

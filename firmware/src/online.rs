@@ -4,7 +4,7 @@
 use crate::{
     clock, config,
     net::{self, NetError},
-    secrets,
+    settings,
     state::{READINGS, Shared},
     wifi,
 };
@@ -12,6 +12,7 @@ use core::fmt::Write as _;
 use cyd_core::{
     influx::{self, IndoorSample, OutdoorSample},
     location,
+    settings::Location,
     text::Lang,
     time::Backoff,
     weather::{self, CurrentWeather, FORECAST_SLOTS, ForecastSlot},
@@ -67,18 +68,28 @@ pub async fn run(stack: Stack<'static>) {
         weather: now,
         influx: now + config::INFLUX_INTERVAL,
     };
-    let mut place = config::LOCATION.map(|(lat, lon, city)| {
-        set_city(city);
-        (lat, lon)
-    });
+    let mut place = configured_place();
     let mut influx_backoff = Backoff::new(config::INFLUX_INTERVAL.as_millis(), 5 * 60 * 1000);
     let mut was_up = false;
 
     loop {
+        if settings::ONLINE_CHANGED.signaled() {
+            // New key, location or language: fetch again now.
+            settings::ONLINE_CHANGED.reset();
+            place = configured_place();
+            let now = Instant::now();
+            due.location = now;
+            due.weather = now;
+            WEATHER.update(|w| {
+                w.bad_key = false;
+                w.failed = false;
+            });
+        }
         let up = wifi::LINK.get() && stack.is_config_up();
         if up && !was_up {
             if let Some(c) = stack.config_v4() {
                 info!("Network: address {}", c.address);
+                wifi::ADDRESS.set(Some(c.address.address().octets()));
             }
             // Back online: refresh right away instead of waiting for the schedule.
             let now = Instant::now();
@@ -108,8 +119,8 @@ pub async fn run(stack: Stack<'static>) {
         {
             due.weather = Instant::now() + update_weather(stack, lat, lon).await;
         }
-        if let Some(server) = secrets::INFLUXDB
-            && Instant::now() >= due.influx
+        if Instant::now() >= due.influx
+            && let Some(server) = settings::influx_endpoint()
         {
             let wait = match push_history(stack, &server).await {
                 Ok(()) => {
@@ -192,10 +203,10 @@ fn set_city(city: &str) {
 /// Fetches current weather and forecast; returns the wait until the next
 /// update.
 async fn update_weather(stack: Stack<'static>, lat: f32, lon: f32) -> Duration {
-    if secrets::OPENWEATHERMAP_KEY.is_empty() {
+    if settings::with(|s| s.owm_key.is_empty()) {
         return config::WEATHER_INTERVAL;
     }
-    let lang = match config::LANG {
+    let lang = match settings::with(|s| s.lang) {
         Lang::De => "de",
         Lang::En => "en",
     };
@@ -254,11 +265,13 @@ async fn owm<'b>(
     buf: &'b mut [u8],
 ) -> Result<&'b [u8], Fetch> {
     let mut path: String<256> = String::new();
-    write!(
-        path,
-        "/data/2.5/{endpoint}?lat={lat:.4}&lon={lon:.4}&units=metric&lang={lang}{extra}&appid={}",
-        secrets::OPENWEATHERMAP_KEY
-    )
+    settings::with(|s| {
+        write!(
+            path,
+            "/data/2.5/{endpoint}?lat={lat:.4}&lon={lon:.4}&units=metric&lang={lang}{extra}&appid={}",
+            s.owm_key
+        )
+    })
     .map_err(|_| Fetch::Failed)?;
     match net::get(stack, "api.openweathermap.org", 80, &path, buf).await {
         Ok((200, body)) => {
@@ -284,7 +297,10 @@ async fn owm<'b>(
 }
 
 /// Writes the latest values to InfluxDB.
-async fn push_history(stack: Stack<'static>, server: &secrets::Influx) -> Result<(), NetError> {
+async fn push_history(
+    stack: Stack<'static>,
+    server: &settings::InfluxServer,
+) -> Result<(), NetError> {
     let r = READINGS.get();
     let indoor = IndoorSample {
         climate_valid: r.climate.is_some(),
@@ -322,7 +338,7 @@ async fn push_history(stack: Stack<'static>, server: &secrets::Influx) -> Result
     write!(auth, "Token {}", server.token).map_err(|_| NetError::RequestTooLong)?;
     match net::post(
         stack,
-        server.host,
+        &server.host,
         server.port,
         &path,
         &auth,
@@ -336,4 +352,21 @@ async fn push_history(stack: Stack<'static>, server: &secrets::Influx) -> Result
             Err(NetError::Protocol)
         }
     }
+}
+
+/// The fixed location from the settings (and its city on screen), or `None`
+/// to find it from the IP address.
+fn configured_place() -> Option<(f32, f32)> {
+    let fixed = settings::with(|s| match &s.location {
+        Location::Fixed {
+            city,
+            latitude,
+            longitude,
+        } => Some((city.clone(), *latitude, *longitude)),
+        Location::Auto => None,
+    });
+    fixed.map(|(city, lat, lon)| {
+        set_city(&city);
+        (lat, lon)
+    })
 }

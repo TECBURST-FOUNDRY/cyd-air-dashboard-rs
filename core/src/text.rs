@@ -95,6 +95,10 @@ define_strings! {
     title_air: &'static str,
     /// Title of the weather screen.
     title_weather: &'static str,
+    /// Title of the device screen.
+    title_device: &'static str,
+    /// Title of the first-setup screen.
+    title_setup: &'static str,
     /// Heading of the outdoor column.
     outside: &'static str,
     /// Heading of the indoor column.
@@ -190,6 +194,27 @@ define_strings! {
     /// Text for a negligible rain probability.
     dry: &'static str,
 
+    /// Heading above the settings address on the device screen.
+    device_heading: &'static str,
+    /// Hint above the settings address.
+    device_hint: &'static str,
+    /// Device screen text when there is no WiFi connection (no address).
+    device_no_wifi: &'static str,
+    /// Prefix before the WiFi network name.
+    device_network: &'static str,
+    /// Prefix before the signal quality word: "Signal good".
+    signal_prefix: &'static str,
+    /// Signal quality words: good, fair, weak.
+    signal_words: [&'static str; 3],
+    /// Prefix before the firmware version.
+    device_version: &'static str,
+    /// Setup step 1: join the device's hotspot (its name follows below).
+    setup_step_join: &'static str,
+    /// Setup step 2: open the settings page (the address follows below).
+    setup_step_open: &'static str,
+    /// Setup step 3: enter the home WiFi.
+    setup_step_enter: &'static str,
+
     /// Start screen headline.
     startup_title: &'static str,
     /// Start screen sub headline; the firmware version follows directly.
@@ -239,6 +264,8 @@ static EN: Strings = Strings {
     title_overview: "OVERVIEW",
     title_air: "AIR QUALITY",
     title_weather: "WEATHER",
+    title_device: "DEVICE",
+    title_setup: "SETUP",
     outside: "OUTSIDE",
     inside: "INSIDE",
     scale_good: "good",
@@ -289,6 +316,17 @@ static EN: Strings = Strings {
     rain: "rain",
     dry: "dry",
 
+    device_heading: "Settings",
+    device_hint: "Open in a browser on your WiFi:",
+    device_no_wifi: "Not connected to WiFi",
+    device_network: "WiFi: ",
+    signal_prefix: "Signal ",
+    signal_words: ["good", "fair", "weak"],
+    device_version: "Firmware ",
+    setup_step_join: "Scan or join the WiFi",
+    setup_step_open: "Open",
+    setup_step_enter: "Enter your WiFi and save",
+
     startup_title: "SMART HOME",
     startup_subtitle: "Air quality monitor v",
     startup_init: "Initializing...",
@@ -323,6 +361,8 @@ static DE: Strings = Strings {
     title_overview: "ÜBERSICHT",
     title_air: "LUFTQUALITÄT",
     title_weather: "WETTER",
+    title_device: "GERÄT",
+    title_setup: "EINRICHTUNG",
     outside: "DRAUSSEN",
     inside: "DRINNEN",
     scale_good: "gut",
@@ -372,6 +412,17 @@ static DE: Strings = Strings {
     no_forecast: "Keine Vorhersage",
     rain: "Regen",
     dry: "trocken",
+
+    device_heading: "Einstellungen",
+    device_hint: "Im WLAN im Browser öffnen:",
+    device_no_wifi: "Nicht mit dem WLAN verbunden",
+    device_network: "WLAN: ",
+    signal_prefix: "Signal ",
+    signal_words: ["gut", "mittel", "schwach"],
+    device_version: "Firmware ",
+    setup_step_join: "WLAN scannen oder beitreten",
+    setup_step_open: "Öffnen",
+    setup_step_enter: "WLAN eintragen und speichern",
 
     startup_title: "SMART HOME",
     startup_subtitle: "Luftqualitäts-Monitor v",

@@ -10,6 +10,7 @@ rust-version = "1.95"
 cyd-core          = { path = "../core" }
 embedded-graphics = "0.8.2"
 heapless          = "0.9.3"
+qrcodegen-no-heap = "1.8.1"
 
 [build-dependencies]
 fontdue = "0.9.4"

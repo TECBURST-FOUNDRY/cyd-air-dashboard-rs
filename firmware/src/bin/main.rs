@@ -11,9 +11,11 @@
 #![deny(clippy::large_stack_frames)]
 
 use cyd_air_dashboard::{
-    buzzer, display,
+    buzzer, captive, display,
     display::{Hardware, SPI_WRITE},
-    online, sensors, wifi,
+    online, sensors, settings,
+    web::{self, Side},
+    wifi,
 };
 use cyd_drivers::{
     ili9341::{Config as PanelConfig, Ili9341},
@@ -21,7 +23,7 @@ use cyd_drivers::{
 };
 use cyd_ui::theme;
 use embassy_executor::Spawner;
-use embassy_net::StackResources;
+use embassy_net::{Ipv4Address, Ipv4Cidr, StackResources, StaticConfigV4};
 use embedded_graphics::prelude::*;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use esp_backtrace as _;
@@ -44,6 +46,8 @@ use esp_hal::{
     timer::timg::TimerGroup,
     uart::{Config as UartConfig, Uart},
 };
+use esp_radio::wifi::Interface;
+use esp_storage::FlashStorage;
 use log::info;
 use static_cell::StaticCell;
 
@@ -53,8 +57,10 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 static BACKLIGHT_TIMER: StaticCell<Timer<'static, LowSpeed>> = StaticCell::new();
 static BUZZER_TIMER: StaticCell<Timer<'static, LowSpeed>> = StaticCell::new();
-/// Sockets: DHCP, DNS, one TCP or UDP request at a time.
-static NET_RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
+/// Home network sockets: DHCP, DNS, one outgoing request, the settings page.
+static HOME_RESOURCES: StaticCell<StackResources<6>> = StaticCell::new();
+/// Hotspot sockets: DHCP server, DNS server, the settings page.
+static HOTSPOT_RESOURCES: StaticCell<StackResources<5>> = StaticCell::new();
 
 #[allow(
     clippy::large_stack_frames,
@@ -104,8 +110,10 @@ async fn main(spawner: Spawner) -> ! {
         })
         .expect("buzzer PWM");
 
-    // Radio first, while backlight, display and gas sensor draw nothing.
-    let radio = wifi::start_radio(peripherals.WIFI, peripherals.FLASH);
+    // Settings from flash, then the radio while backlight, display and gas
+    // sensor still draw nothing.
+    settings::load(FlashStorage::new(peripherals.FLASH));
+    let radio = wifi::start_radio(peripherals.WIFI);
 
     // Display on SPI2 (HSPI pins 12/13/14). The backlight stays dark until
     // the panel shows the background, so nothing flashes at boot.
@@ -171,20 +179,41 @@ async fn main(spawner: Spawner) -> ! {
         .expect("display task"),
     );
 
-    // WiFi station with DHCP; the network jobs start once an address is up.
+    // Two IP stacks: the station in the home network (DHCP), and the setup
+    // hotspot with a fixed address. Both serve the settings page.
     let rng = Rng::new();
-    let seed = u64::from(rng.random()) << 32 | u64::from(rng.random());
-    let (stack, runner) = embassy_net::new(
-        esp_radio::wifi::Interface::station(),
+    let seed = || u64::from(rng.random()) << 32 | u64::from(rng.random());
+    let (home, home_runner) = embassy_net::new(
+        Interface::station(),
         embassy_net::Config::dhcpv4(Default::default()),
-        NET_RESOURCES.init(StackResources::new()),
-        seed,
+        HOME_RESOURCES.init(StackResources::new()),
+        seed(),
+    );
+    let hotspot_if = Interface::access_point();
+    let hotspot_name = wifi::hotspot_name(hotspot_if.mac_address());
+    let [a, b, c, d] = wifi::HOTSPOT_IP;
+    let (hotspot, hotspot_runner) = embassy_net::new(
+        hotspot_if,
+        embassy_net::Config::ipv4_static(StaticConfigV4 {
+            address: Ipv4Cidr::new(Ipv4Address::new(a, b, c, d), 24),
+            gateway: None,
+            dns_servers: Default::default(),
+        }),
+        HOTSPOT_RESOURCES.init(StackResources::new()),
+        seed(),
     );
     if let Some(controller) = radio {
-        spawner.spawn(wifi::connection(controller).expect("WiFi task"));
+        spawner.spawn(wifi::connection(controller, hotspot_name).expect("WiFi task"));
     }
-    spawner.spawn(wifi::stack(runner).expect("network stack task"));
-    spawner.spawn(online::run(stack).expect("network jobs task"));
+    spawner.spawn(wifi::stack(home_runner).expect("network stack task"));
+    spawner.spawn(wifi::stack(hotspot_runner).expect("hotspot stack task"));
+    spawner.spawn(online::run(home).expect("network jobs task"));
+    for _ in 0..web::LISTENERS {
+        spawner.spawn(web::serve(home, Side::Home).expect("settings page task"));
+        spawner.spawn(web::serve(hotspot, Side::Hotspot).expect("hotspot settings page task"));
+    }
+    spawner.spawn(captive::dhcp(hotspot).expect("DHCP server task"));
+    spawner.spawn(captive::dns(hotspot).expect("DNS server task"));
 
     loop {
         embassy_time::Timer::after(embassy_time::Duration::from_secs(3600)).await;

@@ -6,7 +6,7 @@
 use cyd_core::{air::SensorState, text::Lang, time::LocalDateTime};
 use heapless::{String, Vec};
 
-/// The three screens, in tap order.
+/// The four screens, in tap order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Screen {
     /// Outside, inside and the air rating.
@@ -16,6 +16,8 @@ pub enum Screen {
     Air,
     /// Current weather and forecast.
     Weather,
+    /// Address of the settings page, WiFi network and firmware.
+    Device,
 }
 
 impl Screen {
@@ -25,7 +27,8 @@ impl Screen {
         match self {
             Self::Overview => Self::Air,
             Self::Air => Self::Weather,
-            Self::Weather => Self::Overview,
+            Self::Weather => Self::Device,
+            Self::Device => Self::Overview,
         }
     }
 
@@ -34,6 +37,9 @@ impl Screen {
     pub fn index(self) -> usize {
         self as usize
     }
+
+    /// Number of screens (page dots).
+    pub const COUNT: usize = 4;
 }
 
 /// Connection shown by the header dot.
@@ -130,6 +136,29 @@ pub struct Weather {
     pub forecast: Vec<Forecast, 4>,
 }
 
+/// What the device screen shows about the device itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceInfo {
+    /// Address of the settings page, e.g. `http://192.168.1.50/`; empty
+    /// while there is no IP address.
+    pub url: String<48>,
+    /// Name (SSID) of the WiFi network; empty when not connected.
+    pub network: String<32>,
+    /// Signal strength in dBm, if connected.
+    pub rssi: Option<i8>,
+    /// Firmware version, e.g. `0.3.0`.
+    pub version: &'static str,
+}
+
+/// First setup over the device's own hotspot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupInfo {
+    /// Name (SSID) of the open hotspot.
+    pub ssid: String<32>,
+    /// Address of the setup page, e.g. `http://192.168.4.1/`.
+    pub url: String<48>,
+}
+
 /// Everything one frame shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -151,4 +180,8 @@ pub struct View {
     pub city: String<32>,
     /// Red frame: the air is stuffy or worse.
     pub alarm: bool,
+    /// Data of the device screen.
+    pub device: DeviceInfo,
+    /// While `Some`, the setup screen replaces whatever `screen` says.
+    pub setup: Option<SetupInfo>,
 }

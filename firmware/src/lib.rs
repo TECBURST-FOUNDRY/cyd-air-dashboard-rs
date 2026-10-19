@@ -6,13 +6,16 @@
 #![no_std]
 
 pub mod buzzer;
+pub mod captive;
 pub mod clock;
 pub mod config;
+pub mod defaults;
 pub mod display;
 pub mod net;
 pub mod online;
 pub mod phy_cal;
-pub mod secrets;
 pub mod sensors;
+pub mod settings;
 pub mod state;
+pub mod web;
 pub mod wifi;

@@ -24,6 +24,7 @@ It is a rewrite of a C++/Arduino firmware in Rust: `no_std`, no RTOS, async task
 - [What the screens tell you](#what-the-screens-tell-you)
 - [Hardware](#hardware)
 - [Getting started](#getting-started)
+- [Setting it up](#setting-it-up)
 - [Using it](#using-it)
 - [Configuration](#configuration)
 - [Architecture](#architecture)
@@ -40,6 +41,7 @@ Tap the screen to move to the next page. The dots at the bottom show where you a
 | **Overview** | Outside and inside temperature and humidity. Below them, one word for the air in the room, what to do about it, and a good-to-bad scale. |
 | **Air quality** | Every reading with its own rating: CO2, gases (TVOC), temperature, humidity. |
 | **Weather** | Current weather, feels-like temperature, wind, humidity, the next sunrise or sunset, and a forecast for the next 12 hours in 3-hour steps with the chance of rain. |
+| **Device** | The address of the settings page with a QR code, the WiFi network and its signal, the firmware version. |
 
 The air rating is the worse of the CO2 and the gas rating:
 
@@ -80,6 +82,8 @@ Wiring to the CYD's extension connectors:
 
 Both ENS160 addresses (0x52 and 0x53) are found automatically.
 
+**Power:** use a USB power supply with at least 1 A. On a weak USB port, such as some PC ports or hubs, the radio's start-up current can cut the supply, and the board restarts a few times before it comes online.
+
 ## Getting started
 
 **1. Install the Xtensa Rust toolchain and the flasher.**
@@ -98,13 +102,13 @@ espup install
 . ~/export-esp.sh
 ```
 
-**2. Add your credentials.** Copy the template and fill in your WiFi network(s), an [OpenWeatherMap API key](https://openweathermap.org/api) (the free plan is enough) and, optionally, an InfluxDB server.
+**2. Optional: preset the settings.** Everything can be set up later from a phone (see [Setting it up](#setting-it-up)). If you would rather build the device ready to go, copy the template and fill in your WiFi network(s), an [OpenWeatherMap API key](https://openweathermap.org/api) (the free plan is enough) and anything else you want to preset:
 
 ```bash
-cp firmware/secrets.example.toml firmware/secrets.toml
+cp firmware/config.example.toml firmware/config.toml
 ```
 
-`secrets.toml` is git-ignored. Without it the firmware still builds and runs offline with the sensors only.
+`config.toml` is git-ignored and only provides the defaults of a freshly flashed device; settings saved on the device win.
 
 **3. Build and flash** with the board connected over USB.
 
@@ -113,6 +117,22 @@ cd firmware && cargo run --release
 ```
 
 `cargo run` flashes through `espflash` and opens the serial monitor. On the very first start the radio calibrates itself once and saves the result; this takes a moment longer.
+
+## Setting it up
+
+All settings live on the device and are changed in a web browser. No app, no account, no toolchain.
+
+**First start.** Without a WiFi network the device opens its own hotspot **`CYD-Air-XXXX`** and shows a setup screen:
+
+1. Scan the QR code with your phone, or join the hotspot by hand.
+2. The settings page usually opens by itself; otherwise open `http://192.168.4.1/`.
+3. Add your WiFi on the *WiFi* page and save. The device joins your network right away; the other pages hold the weather key, display, alarm and history settings.
+
+**Later.** The **Device** screen shows the page's address in your network, e.g. `http://192.168.1.52/`, with a QR code. Anyone in your WiFi can open it.
+
+The settings are split into pages (WiFi, Weather, Display, Sensor & alarm, History) with an overview, in your browser's language. Changes take effect immediately, without a restart. Passwords and keys are write-only. The page shows whether one is set, never the value: leave the field empty to keep it, tick *clear* to remove it.
+
+If none of your networks can be reached for 5 minutes, for example after moving or a new router, the hotspot opens again until the device is back online.
 
 ## Using it
 
@@ -131,17 +151,22 @@ python3 tools/screenshot.py overview.png air.png weather.png
 
 ## Configuration
 
-Settings that are not secret live in [`firmware/src/config.rs`](firmware/src/config.rs). The most common ones:
-
 | Setting | Default | |
 |---|---|---|
-| `LANG` | `Lang::En` | display language: English or German (`Lang::De`) |
-| `TIMEZONE` | Central Europe | POSIX TZ rule, e.g. `"EST5EDT,M3.2.0,M11.1.0"` |
-| `LOCATION` | `None` | weather location; `None` finds it from your IP address |
-| `INDOOR_TEMP_OFFSET` | `-9.8` | the sensor sits next to warm electronics; calibrate against a thermometer: *actual − shown* |
-| `BRIGHTNESS` / `NIGHT_BRIGHTNESS` | `70` / `20` | backlight in percent |
-| `ALARM` | 5 min cooldown, quiet 22–07 | buzzer behaviour |
-| `BUZZER_ENABLED`, `TOUCH_CLICK` | `true` | silence the buzzer or the touch click |
+| WiFi | none | a list of networks (up to 20); the strongest in range is used |
+| OpenWeatherMap key | none | needed for the weather screen |
+| Location | automatic | from your IP address, or a fixed city with latitude and longitude |
+| Language | English | English or German |
+| Time zone | Central Europe | a list of common zones, or any POSIX TZ rule |
+| Brightness day / night | 70 % / 20 % | night = the quiet hours |
+| Temperature offset | −9.8 °C | the sensor sits next to warm electronics; calibrate against a thermometer: *actual − shown* |
+| Buzzer, touch click | on | |
+| Quiet hours | 22–07 | no beeps; the backlight dims |
+| InfluxDB | off | URL, organisation, bucket and token for the history |
+
+**How the settings are stored.** They live in two alternating 4 KiB slots in the `nvs` flash partition, each with a sequence number and a CRC-32. A power cut while saving keeps the previous settings. The format is tag-length-value, so newer firmware reads older settings and fills in defaults for anything new. Like ESP-IDF's NVS, the flash is not encrypted: someone holding the device can read it.
+
+Fixed timings, such as sensor and weather intervals, are in [`firmware/src/config.rs`](firmware/src/config.rs).
 
 ## Architecture
 
@@ -149,9 +174,9 @@ The workspace is split by what each part may depend on. Everything except `firmw
 
 ```mermaid
 flowchart LR
-    core["<b>core</b><br/>ratings · alarm · time zones<br/>JSON parsers · HTTP · SNTP<br/>InfluxDB line protocol · texts"]
+    core["<b>core</b><br/>ratings · alarm · time zones<br/>JSON parsers · HTTP · SNTP · DNS<br/>settings · settings page · texts"]
     drivers["<b>drivers</b><br/>ILI9341 · XPT2046<br/>ENS160 · AHT21<br/><i>embedded-hal 1.0</i>"]
-    ui["<b>ui</b><br/>screens · fonts · touch gestures<br/><i>embedded-graphics</i>"]
+    ui["<b>ui</b><br/>screens · fonts · QR codes · gestures<br/><i>embedded-graphics</i>"]
     firmware["<b>firmware</b><br/>Embassy tasks on esp-hal<br/>WiFi · PWM · flash"]
     core --> ui
     core --> firmware
@@ -161,7 +186,7 @@ flowchart LR
 
 | Crate | Role | Tests |
 |---|---|---|
-| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, every string in English and German. `no_std`, no allocator, no `unsafe`. | 100 unit tests + doc test |
+| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 177 unit tests + doc test |
 | [`drivers`](drivers) | Device drivers on `embedded-hal` 1.0 traits, with bounded waits instead of endless busy loops. | bus traffic checked with `embedded-hal-mock` |
 | [`ui`](ui) | Draws a plain `View` struct onto any `embedded-graphics` target: the panel on the device, an image on the host. | render tests and PNG previews |
 | [`firmware`](firmware) | The glue: one Embassy task per device, sharing small values. | built in CI for `xtensa-esp32-none-elf` |
@@ -173,8 +198,10 @@ The firmware runs these tasks on one core:
 | `sensors` | reads both sensors every 10 s (5 s while warming up), corrects them and decides on alarms |
 | `display` | builds a `View` once a second, renders only what changed, polls touch every 20 ms, sets the backlight |
 | `buzzer` | plays clicks and alarms |
-| `wifi` | joins the strongest configured network and reconnects with backoff |
+| `wifi` | joins the strongest configured network, reconnects with backoff, opens the setup hotspot when needed |
 | `online` | clock (SNTP, hourly), location, weather (every 5 min), InfluxDB push (every 30 s) |
+| `web` | the settings pages, two listeners each in the home network and the hotspot |
+| `captive` | DHCP and DNS for the setup hotspot |
 
 ## Development
 

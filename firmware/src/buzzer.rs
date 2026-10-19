@@ -1,7 +1,7 @@
 //! Passive buzzer on GPIO26, driven by an LEDC PWM channel.
 
 use crate::{
-    config,
+    settings,
     state::{SOUND, Sound},
 };
 use embassy_time::{Duration, Timer};
@@ -15,7 +15,7 @@ use esp_hal::ledc::{
 pub async fn run(channel: Channel<'static, LowSpeed>) {
     loop {
         let sound = SOUND.wait().await;
-        if !config::BUZZER_ENABLED {
+        if sound == Sound::Alarm && !settings::with(|s| s.buzzer) {
             continue;
         }
         match sound {

@@ -6,16 +6,19 @@
 use crate::{
     clock, config,
     online::{INTERNET, WEATHER, WeatherState},
-    secrets,
+    settings,
     state::{READINGS, SOUND, Sound, WAKE},
     wifi,
 };
+use core::fmt::Write as _;
 use cyd_core::air;
 use cyd_drivers::{ili9341::Ili9341, xpt2046::Xpt2046};
 use cyd_ui::{
     input::{Gesture, TouchTracker},
     screens::Dashboard,
-    view::{Connection, Forecast, Screen, SunEvent, View, Weather, WeatherReason},
+    view::{
+        Connection, DeviceInfo, Forecast, Screen, SetupInfo, SunEvent, View, Weather, WeatherReason,
+    },
 };
 use embassy_time::{Instant, Timer};
 use embedded_graphics::{
@@ -109,12 +112,14 @@ pub async fn run(mut hw: Hardware) {
             _ => {}
         }
 
+        let (quiet_from, quiet_to, day, night_level) =
+            settings::with(|s| (s.quiet_from, s.quiet_to, s.brightness, s.night_brightness));
         let hour = clock::local_now().map(|t| t.hour);
-        let night = air::is_quiet_hour(hour, config::ALARM.quiet_from, config::ALARM.quiet_to);
+        let night = air::is_quiet_hour(hour, quiet_from, quiet_to);
         let duty = match (lit, night) {
             (false, _) => 0,
-            (true, true) => config::NIGHT_BRIGHTNESS,
-            (true, false) => config::BRIGHTNESS,
+            (true, true) => night_level,
+            (true, false) => day,
         };
         let _ = hw.backlight.set_duty(duty);
 
@@ -131,7 +136,7 @@ pub async fn run(mut hw: Hardware) {
 }
 
 fn click() {
-    if config::TOUCH_CLICK {
+    if settings::with(|s| s.touch_click) {
         SOUND.signal(Sound::Click);
     }
 }
@@ -142,7 +147,7 @@ fn view(screen: Screen) -> View {
     let link = wifi::LINK.get();
     let w = WEATHER.get();
     View {
-        lang: config::LANG,
+        lang: settings::with(|s| s.lang),
         screen,
         clock: clock::local_now(),
         connection: match (link, INTERNET.get()) {
@@ -155,7 +160,37 @@ fn view(screen: Screen) -> View {
         weather: weather(&w, link),
         city: w.city,
         alarm: r.alarm,
+        device: device(),
+        setup: setup(),
     }
+}
+
+/// Address of the settings page and the WiFi connection.
+fn device() -> DeviceInfo {
+    let mut url = String::new();
+    if let Some([a, b, c, d]) = wifi::ADDRESS.get() {
+        let _ = write!(url, "http://{a}.{b}.{c}.{d}/");
+    }
+    let signal = wifi::SIGNAL.get();
+    DeviceInfo {
+        url,
+        network: signal
+            .as_ref()
+            .map(|(ssid, _)| ssid.clone())
+            .unwrap_or_default(),
+        rssi: signal.map(|(_, rssi)| rssi),
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+/// The setup screen while the hotspot is open and the home network is not
+/// connected.
+fn setup() -> Option<SetupInfo> {
+    let ssid = wifi::HOTSPOT.get().filter(|_| !wifi::LINK.get())?;
+    let [a, b, c, d] = wifi::HOTSPOT_IP;
+    let mut url = String::new();
+    let _ = write!(url, "http://{a}.{b}.{c}.{d}/");
+    Some(SetupInfo { ssid, url })
 }
 
 /// Fresh weather, or why there is none and when the last data came in.
@@ -170,7 +205,7 @@ fn weather(w: &WeatherState, link: bool) -> Result<Weather, (WeatherReason, Opti
         .as_ref()
         .filter(|(_, _, at)| at.elapsed() < config::WEATHER_STALE)
     else {
-        let reason = if secrets::OPENWEATHERMAP_KEY.is_empty() {
+        let reason = if settings::with(|s| s.owm_key.is_empty()) {
             WeatherReason::NoKey
         } else if !link {
             WeatherReason::NoWifi

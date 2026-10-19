@@ -4,7 +4,10 @@
 use cyd_core::{air::SensorState, text::Lang, time::LocalDateTime};
 use cyd_ui::{
     screens::Dashboard,
-    view::{Air, Climate, Connection, Forecast, Screen, SunEvent, View, Weather, WeatherReason},
+    view::{
+        Air, Climate, Connection, DeviceInfo, Forecast, Screen, SetupInfo, SunEvent, View, Weather,
+        WeatherReason,
+    },
 };
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*};
 use embedded_graphics_simulator::{OutputSettingsBuilder, SimulatorDisplay};
@@ -50,6 +53,13 @@ fn sample(lang: Lang, screen: Screen) -> View {
         }),
         city: s("Berlin"),
         alarm: false,
+        device: DeviceInfo {
+            url: s("http://192.168.1.50/"),
+            network: s("Home WiFi"),
+            rssi: Some(-55),
+            version: "0.3.0",
+        },
+        setup: None,
     }
 }
 
@@ -65,11 +75,17 @@ fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
     for lang in [Lang::En, Lang::De] {
         let tag = if lang == Lang::De { "de" } else { "en" };
-        for (screen, name) in
-            [(Screen::Overview, "overview"), (Screen::Air, "air"), (Screen::Weather, "weather")]
-        {
+        for (screen, name) in [
+            (Screen::Overview, "overview"),
+            (Screen::Air, "air"),
+            (Screen::Weather, "weather"),
+            (Screen::Device, "device"),
+        ] {
             save(&sample(lang, screen), &format!("{dir}/{name}-{tag}.png"));
         }
+        let mut setup = sample(lang, Screen::Overview);
+        setup.setup = Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") });
+        save(&setup, &format!("{dir}/setup-{tag}.png"));
     }
     // Edge cases: warming up and offline, stuffy air with alarm frame
     let mut warm = sample(Lang::En, Screen::Overview);
@@ -82,5 +98,13 @@ fn main() {
     stuffy.air.tvoc = 700;
     stuffy.alarm = true;
     save(&stuffy, &format!("{dir}/air-stuffy.png"));
+    let mut offline = sample(Lang::En, Screen::Device);
+    offline.connection = Connection::Offline;
+    offline.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.3.0" };
+    save(&offline, &format!("{dir}/device-offline.png"));
+    let mut weak = sample(Lang::De, Screen::Device);
+    weak.device.rssi = Some(-78);
+    weak.device.url = s("http://cyd-air-quality-living-room.local/");
+    save(&weak, &format!("{dir}/device-weak-long.png"));
     let _ = Rgb565::BLACK;
 }
