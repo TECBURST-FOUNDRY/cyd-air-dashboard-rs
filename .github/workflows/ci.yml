@@ -18,8 +18,10 @@ defaults:
     shell: bash
 
 # Runner: the default is the organisation pool tecburst-ci (ARC set on the
-# Talos CI cluster, managed in TECBURST/ci-runners). The repository
-# variable CI_RUNNER only switches to another label, deliberately.
+# Talos CI cluster, managed in TECBURST/ci-runners). Every job runs on the
+# smallest runner class that fits it: format('{0}-<class>', vars.CI_RUNNER ||
+# 'tecburst-ci'). The repository variable CI_RUNNER only switches to another
+# label prefix, deliberately.
 #
 # Every commit is tested once on dev and reaches main by fast-forward, so
 # pushes to main skip the build jobs.
@@ -27,7 +29,7 @@ defaults:
 jobs:
   lint:
     name: Lint workflows
-    runs-on: ${{ vars.CI_RUNNER || 'tecburst-ci' }}
+    runs-on: ${{ format('{0}-s', vars.CI_RUNNER || 'tecburst-ci') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +69,7 @@ jobs:
   host:
     name: ${{ matrix.crate }} (host)
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-    runs-on: ${{ vars.CI_RUNNER || 'tecburst-ci' }}
+    runs-on: ${{ format('{0}-m', vars.CI_RUNNER || 'tecburst-ci') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -115,7 +117,7 @@ jobs:
   firmware:
     name: Firmware (xtensa-esp32)
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-    runs-on: ${{ vars.CI_RUNNER || 'tecburst-ci' }}
+    runs-on: ${{ format('{0}-l', vars.CI_RUNNER || 'tecburst-ci') }}  # not measured yet: xtensa toolchain, clippy and release build of the esp stack
     timeout-minutes: 30
     defaults:
       run:
@@ -149,7 +151,7 @@ jobs:
     name: ci-ok
     if: always()
     needs: [lint, host, firmware]
-    runs-on: ${{ vars.CI_RUNNER || 'tecburst-ci' }}
+    runs-on: ${{ format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
     timeout-minutes: 2
     steps:
       - env:

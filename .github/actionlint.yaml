@@ -1,4 +1,13 @@
 self-hosted-runner:
   # organisation ARC runner set on the Talos CI VM (TECBURST/ci-runners)
   labels:
-    - tecburst-ci
+    - tecburst-ci-xs
+    - tecburst-ci-s
+    - tecburst-ci-m
+    - tecburst-ci-l
+    - tecburst-ci-xl
+    - tecburst-ci-xs-docker
+    - tecburst-ci-s-docker
+    - tecburst-ci-m-docker
+    - tecburst-ci-l-docker
+    - tecburst-ci-xl-docker
