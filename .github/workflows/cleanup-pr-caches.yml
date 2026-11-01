@@ -1,0 +1,26 @@
+# Remove the caches a pull request created when the pull request closes. Only dev writes caches,
+# so this normally finds nothing; it keeps the 10 GB repository quota clean if that ever changes.
+name: Cleanup PR caches
+on:
+  pull_request:
+    types: [closed]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  cleanup:
+    runs-on: ${{ format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: |
+          gh cache list -R "$REPO" --ref "$REF" --limit 100 --json id --jq '.[].id' |
+            while read -r id; do gh cache delete -R "$REPO" "$id"; done

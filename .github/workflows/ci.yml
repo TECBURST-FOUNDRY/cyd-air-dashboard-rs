@@ -47,6 +47,19 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
 
+      # Rule ci-cleanup: nothing a run creates may live without a lifetime,
+      # and a schedule must sit on the default branch or it never fires
+      # (sve-cluster#567, #568). Canonical copy: sve-cluster scripts/ci-cleanup-guard.py.
+      # Placed before setup-python on purpose: the self-test runs the guard in a clean environment,
+      # where the toolcache Python cannot find its libpython; the system python3 can.
+      - name: The cleanup guard catches what it must (fixtures)
+        run: python3 scripts/ci-cleanup-guard.py --self-test
+
+      - name: CI cleans up after itself
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-cleanup-guard.py
+
       # zizmor from PyPI with pinned hashes: the zizmor action needs Docker,
       # which the self-hosted runners do not have
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -117,7 +130,7 @@ jobs:
   firmware:
     name: Firmware (xtensa-esp32)
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-    runs-on: ${{ format('{0}-l', vars.CI_RUNNER || 'tecburst-ci') }}  # not measured yet: xtensa toolchain, clippy and release build of the esp stack
+    runs-on: ${{ format('{0}-l', vars.CI_RUNNER || 'tecburst-ci') }}  # peak 2140 MiB (2026-10-27)
     timeout-minutes: 30
     defaults:
       run:
