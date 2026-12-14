@@ -21,6 +21,8 @@
 //!   encodes it for the two alternating flash slots.
 //! * [`form`] applies a submitted settings form to the settings; [`web`]
 //!   renders the settings page that form comes from.
+//! * [`auth`] is the login to the settings: a code on the display, the wrong
+//!   tries and the lock, and the sessions.
 //! * [`dns`] answers DNS queries with the device's own address while the
 //!   setup hotspot is open (captive portal).
 //!
@@ -52,6 +54,7 @@ extern crate std;
 
 pub mod aht21;
 pub mod air;
+pub mod auth;
 pub mod crc;
 pub mod dns;
 pub mod form;

@@ -12,12 +12,22 @@
 //! Secrets (WiFi passwords, API key, InfluxDB token) are never written into
 //! a page: it only shows whether they are set, and a checkbox clears them.
 //! Every other value is HTML-escaped.
+//!
+//! Every settings page has a *Log out* button, and [`write_login`] renders
+//! the page a browser without a session gets instead (see
+//! [`auth`](crate::auth)).
 
 use core::fmt::{self, Write};
 
 use crate::settings::{Field, FieldError, Location, MAX_NETWORKS, Problem, Settings};
 use crate::text::Lang;
 use crate::time::TIMEZONE_GERMANY;
+
+/// Where the login page lives (`GET` shows it, `POST` asks for a code or
+/// sends one).
+pub const LOGIN_PATH: &str = "/login";
+/// `POST` here ends the session.
+pub const LOGOUT_PATH: &str = "/logout";
 
 /// One page of the settings site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,7 +218,7 @@ struct Words {
     saved: &'static str,
     not_saved: &'static str,
     /// Texts for [`Problem`], in declaration order.
-    problems: [&'static str; 6],
+    problems: [&'static str; 7],
     request: &'static str,
     version: &'static str,
     address: &'static str,
@@ -275,6 +285,21 @@ struct Words {
     quiet_hours: &'static str,
     none: &'static str,
     history_state: &'static str,
+    // Login
+    log_out: &'static str,
+    login_title: &'static str,
+    login_intro: &'static str,
+    show_code: &'static str,
+    code_shown: &'static str,
+    code_label: &'static str,
+    log_in: &'static str,
+    /// "Wrong code. " + tries + text, for several tries.
+    wrong: [&'static str; 2],
+    wrong_one: &'static str,
+    expired: &'static str,
+    /// "Too many ..." + minutes + text.
+    locked: [&'static str; 2],
+    locked_hint: &'static str,
 }
 
 const EN: Words = Words {
@@ -292,6 +317,7 @@ const EN: Words = Words {
         "is out of range",
         "is not valid",
         "cannot be added: the list is full",
+        "must be entered for the new server",
     ],
     request: "Request",
     version: "Version",
@@ -352,6 +378,19 @@ const EN: Words = Words {
     quiet_hours: "Quiet hours",
     none: "none",
     history_state: "History",
+    log_out: "Log out",
+    login_title: "Log in",
+    login_intro: "Settings can only be changed with a code that the device shows on its display. \
+                  That way only someone at the device can log in.",
+    show_code: "Show code on the device",
+    code_shown: "The code is on the device's display for 2 minutes. Enter it here.",
+    code_label: "Code",
+    log_in: "Log in",
+    wrong: ["Wrong code. ", " tries left."],
+    wrong_one: "Wrong code. 1 try left.",
+    expired: "The code has expired. Ask for a new one.",
+    locked: ["Too many wrong codes. Login is locked for about ", " min."],
+    locked_hint: "Restarting the device (unplug and plug in) ends the lock at once.",
 };
 
 const DE: Words = Words {
@@ -369,6 +408,7 @@ const DE: Words = Words {
         "liegt au\u{df}erhalb des Bereichs",
         "ist ung\u{fc}ltig",
         "kann nicht hinzugef\u{fc}gt werden: die Liste ist voll",
+        "muss f\u{fc}r den neuen Server eingegeben werden",
     ],
     request: "Anfrage",
     version: "Version",
@@ -429,6 +469,19 @@ const DE: Words = Words {
     quiet_hours: "Ruhezeit",
     none: "keine",
     history_state: "Verlauf",
+    log_out: "Abmelden",
+    login_title: "Anmelden",
+    login_intro: "Einstellungen lassen sich nur mit einem Code \u{e4}ndern, den das Ger\u{e4}t auf seinem Display zeigt. \
+                  So kann sich nur anmelden, wer am Ger\u{e4}t steht.",
+    show_code: "Code am Ger\u{e4}t anzeigen",
+    code_shown: "Der Code steht 2 Minuten lang auf dem Display des Ger\u{e4}ts. Hier eingeben.",
+    code_label: "Code",
+    log_in: "Anmelden",
+    wrong: ["Falscher Code. Noch ", " Versuche."],
+    wrong_one: "Falscher Code. Noch 1 Versuch.",
+    expired: "Der Code ist abgelaufen. Einen neuen anfordern.",
+    locked: ["Zu viele falsche Codes. Die Anmeldung ist noch etwa ", " min gesperrt."],
+    locked_hint: "Ein Neustart des Ger\u{e4}ts (Strom trennen und wieder einstecken) hebt die Sperre sofort auf.",
 };
 
 const fn words(lang: Lang) -> &'static Words {
@@ -454,16 +507,23 @@ button{margin:1.5em 0 .5em;width:100%;padding:.8em;background:#2bd4f0;color:#041
 .k h2{border:0;margin:0 0 .2em}.k p{margin:.1em 0;color:#8d9bb8}\
 .l{list-style:none;margin:0;padding:0}.l li{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.5rem 0;border-bottom:1px solid #1f2d4d}\
 .l form{margin:0}.l button{margin:0;width:auto;padding:.4em .8em;background:#3a1018;color:#ffb3b3;border:1px solid #ff6b6b}\
-.l small{display:block;color:#8d9bb8}.l em{color:#3ddc84;font-style:normal}";
+.l small{display:block;color:#8d9bb8}.l em{color:#3ddc84;font-style:normal}\
+.o{background:none;color:#8d9bb8;border:1px solid #2a3b63}.lo{margin:1.5em 0 0}.lo button{margin:0}";
 
-fn head(out: &mut impl Write, w: &Words, page: Page) -> fmt::Result {
+/// Everything up to and including `<main>`.
+fn doc_start(out: &mut impl Write, w: &Words, title: &str) -> fmt::Result {
     write!(
         out,
         "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{} - {}</title><style>{STYLE}</style></head><body><main><nav>",
-        w.html_lang, w.titles[page as usize], w.app
-    )?;
+         <title>{title} - {}</title><style>{STYLE}</style></head><body><main>",
+        w.html_lang, w.app
+    )
+}
+
+fn head(out: &mut impl Write, w: &Words, page: Page) -> fmt::Result {
+    doc_start(out, w, w.titles[page as usize])?;
+    out.write_str("<nav>")?;
     for p in Page::ALL {
         let current = if p == page { " aria-current=\"page\"" } else { "" };
         write!(out, "<a href=\"{}\"{current}>{}</a>", p.path(), w.nav[p as usize])?;
@@ -518,6 +578,7 @@ fn notice(out: &mut impl Write, w: &Words, notice: Option<Notice>) -> fmt::Resul
                 Problem::OutOfRange => 3,
                 Problem::Invalid => 4,
                 Problem::Full => 5,
+                Problem::TokenForNewHost => 6,
             };
             write!(out, " {}</p>", w.problems[problem])
         }
@@ -624,11 +685,89 @@ pub fn write_page(
         Page::Alarm => alarm(out, w, s)?,
         Page::History => history(out, w, s)?,
     }
+    write!(
+        out,
+        "<form class=\"lo\" method=\"post\" action=\"{LOGOUT_PATH}\"><button class=\"o\" type=\"submit\">{}</button></form>",
+        w.log_out
+    )?;
+    footer(out, w, info)
+}
+
+fn footer(out: &mut impl Write, w: &Words, info: &PageInfo<'_>) -> fmt::Result {
     write!(out, "<p class=\"f\">{} ", w.version)?;
     escape(out, info.version)?;
     write!(out, " \u{b7} {} ", w.address)?;
     escape(out, info.address)?;
     out.write_str("</p></main></body></html>")
+}
+
+/// What the login page tells a browser without a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginView {
+    /// Nothing asked yet: one button, *Show code on the device*.
+    Start,
+    /// A code is on the display: ask for it.
+    CodeShown,
+    /// The code entered was wrong; this many tries are left.
+    Wrong {
+        /// Tries before the lock.
+        attempts_left: u8,
+    },
+    /// There is no code any more (it ran out): ask for a new one.
+    Expired,
+    /// Locked after too many wrong codes.
+    Locked {
+        /// Whole minutes left.
+        minutes_left: u8,
+    },
+}
+
+/// Writes the login page in `lang` (`info` supplies the footer only).
+///
+/// # Errors
+///
+/// Whatever `out` reports, e.g. a full buffer.
+pub fn write_login(out: &mut impl Write, lang: Lang, view: LoginView, info: &PageInfo<'_>) -> fmt::Result {
+    let w = words(lang);
+    doc_start(out, w, w.login_title)?;
+    write!(out, "<h1>{}</h1>", w.login_title)?;
+    match view {
+        LoginView::Start | LoginView::CodeShown => {}
+        LoginView::Wrong { attempts_left: 1 } => {
+            write!(out, "<p class=\"n e\" role=\"alert\">{}</p>", w.wrong_one)?
+        }
+        LoginView::Wrong { attempts_left } => {
+            write!(out, "<p class=\"n e\" role=\"alert\">{}{attempts_left}{}</p>", w.wrong[0], w.wrong[1])?;
+        }
+        LoginView::Expired => write!(out, "<p class=\"n e\" role=\"alert\">{}</p>", w.expired)?,
+        LoginView::Locked { minutes_left } => write!(
+            out,
+            "<p class=\"n e\" role=\"alert\">{}{minutes_left}{}</p><p class=\"h\">{}</p>",
+            w.locked[0], w.locked[1], w.locked_hint
+        )?,
+    }
+    match view {
+        LoginView::Start | LoginView::Expired => {
+            write!(out, "<p class=\"h\">{}</p>", w.login_intro)?;
+            write!(
+                out,
+                "<form method=\"post\" action=\"{LOGIN_PATH}\"><button name=\"request\" value=\"1\">{}</button></form>",
+                w.show_code
+            )?;
+        }
+        LoginView::CodeShown | LoginView::Wrong { .. } => {
+            write!(out, "<p class=\"h\">{}</p>", w.code_shown)?;
+            write!(
+                out,
+                "<form method=\"post\" action=\"{LOGIN_PATH}\"><label>{}<input type=\"text\" name=\"code\" \
+                 inputmode=\"numeric\" pattern=\"[0-9 ]*\" maxlength=\"12\" autocomplete=\"off\" autofocus required></label>\
+                 <button type=\"submit\">{}</button></form>",
+                w.code_label, w.log_in
+            )?;
+        }
+        LoginView::Locked { .. } => {}
+    }
+    footer(out, w, info)
 }
 
 /// Description of a signal strength in dBm.
@@ -834,7 +973,7 @@ fn history(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::form::apply;
+    use crate::form::{LoginForm, apply, parse_login};
     use crate::settings::{Influx, Network};
     use crate::time::TzRule;
     use heapless::String;
@@ -1091,9 +1230,10 @@ mod tests {
                 let h1 = &html[html.find("<h1>").unwrap() + 4..html.find("</h1>").unwrap()];
                 assert!(html.contains(&std::format!("<title>{h1} - ")), "{h1}");
                 assert!(html.contains("1.2.3") && html.contains("192.168.1.20"));
-                // No page has more than the forms it needs; Home has none.
-                let forms = html.matches("<form ").count();
+                // No page has more than the forms it needs (Home none), plus the log-out button.
+                let forms = html.matches("<form ").count() - html.matches("<form class=\"lo\"").count();
                 assert_eq!(forms == 0, p == Page::Home, "{p:?}");
+                assert_eq!(html.matches("<form class=\"lo\"").count(), 1, "{p:?}");
             }
         }
     }
@@ -1160,6 +1300,20 @@ mod tests {
         let token =
             render(Page::History, Lang::En, &Settings::default(), &e(Field::InfluxToken, Problem::TooLong));
         assert!(token.contains("Token is too long"));
+        let new_host = render(
+            Page::History,
+            Lang::En,
+            &Settings::default(),
+            &e(Field::InfluxToken, Problem::TokenForNewHost),
+        );
+        assert!(new_host.contains("Not saved:</b> Token must be entered for the new server"), "{new_host}");
+        let new_host = render(
+            Page::History,
+            Lang::De,
+            &Settings::default(),
+            &e(Field::InfluxToken, Problem::TokenForNewHost),
+        );
+        assert!(new_host.contains("Token muss f\u{fc}r den neuen Server eingegeben werden"), "{new_host}");
         // Every field and problem has words, in both languages.
         let fields = [
             Field::Ssid,
@@ -1189,6 +1343,7 @@ mod tests {
             Problem::OutOfRange,
             Problem::Full,
             Problem::Invalid,
+            Problem::TokenForNewHost,
         ];
         for lang in LANGS {
             for f in fields {
@@ -1525,6 +1680,10 @@ mod tests {
             let form = &html[start..end];
             let open = &form[..form.find('>').unwrap()];
             assert_eq!(attr(open, "method").as_deref(), Some("post"), "{open}");
+            // The log-out button is on every page and has its own test.
+            if attr(open, "action").as_deref() == Some(LOGOUT_PATH) {
+                continue;
+            }
             let mut fields = Vec::new();
             // Walk the form in order so selects and inputs keep their order.
             let mut pos = 0;
@@ -1665,5 +1824,133 @@ mod tests {
         let got = apply(Page::Weather, &st, body.as_bytes()).unwrap();
         assert_eq!(got.settings.owm_key.as_str(), "freshkey");
         assert_eq!(got.settings.influx, st.influx, "other pages are untouched");
+    }
+
+    // --- login ---------------------------------------------------------------------------------
+
+    fn login(lang: Lang, view: LoginView) -> Text {
+        let mut out: String<12288> = String::new();
+        write_login(&mut out, lang, view, &INFO).expect("login page fits");
+        Text::from(out.as_str())
+    }
+
+    const VIEWS: [LoginView; 6] = [
+        LoginView::Start,
+        LoginView::CodeShown,
+        LoginView::Wrong { attempts_left: 4 },
+        LoginView::Wrong { attempts_left: 1 },
+        LoginView::Expired,
+        LoginView::Locked { minutes_left: 9 },
+    ];
+
+    #[test]
+    fn every_login_state_is_a_complete_page_in_both_languages() {
+        for lang in LANGS {
+            for view in VIEWS {
+                let html = login(lang, view);
+                assert!(html.starts_with("<!doctype html><html lang=\""), "{view:?}");
+                assert!(html.ends_with("</main></body></html>"));
+                assert!(html.contains("name=\"viewport\"") && !html.contains("<script"));
+                // No settings navigation, no log-out, no settings.
+                assert!(!html.contains("<nav>") && !html.contains(LOGOUT_PATH));
+                assert_eq!(html.matches("<h1>").count(), 1);
+                assert!(html.contains("1.2.3") && html.contains("192.168.1.20"));
+                // Every form posts to the login page.
+                for f in forms(&html) {
+                    assert_eq!(f.action, LOGIN_PATH);
+                }
+            }
+        }
+        assert!(login(Lang::En, LoginView::Start).contains("<html lang=\"en\">"));
+        assert!(login(Lang::De, LoginView::Start).contains("<html lang=\"de\">"));
+    }
+
+    #[test]
+    fn the_start_page_has_one_button_that_asks_for_a_code() {
+        for (lang, text) in [(Lang::En, "Show code on the device"), (Lang::De, "Code am Ger\u{e4}t anzeigen")]
+        {
+            for view in [LoginView::Start, LoginView::Expired] {
+                let html = login(lang, view);
+                let all = forms(&html);
+                assert_eq!(all.len(), 1, "{view:?}");
+                assert_eq!(all[0].body(), "request=1");
+                assert!(html.contains(&std::format!(">{text}</button>")));
+                assert!(!html.contains("name=\"code\""));
+            }
+        }
+    }
+
+    #[test]
+    fn the_code_page_has_one_numeric_field() {
+        for lang in LANGS {
+            for view in [LoginView::CodeShown, LoginView::Wrong { attempts_left: 3 }] {
+                let html = login(lang, view);
+                let all = forms(&html);
+                assert_eq!(all.len(), 1);
+                assert_eq!(all[0].names(), set(&["code"]));
+                let input = tags(&html, "<input ").next().unwrap();
+                assert_eq!(attr(&input, "inputmode").as_deref(), Some("numeric"));
+                assert_eq!(attr(&input, "autocomplete").as_deref(), Some("off"));
+                assert_eq!(attr(&input, "type").as_deref(), Some("text"));
+                assert!(!html.contains("request"));
+                // What the browser posts is what the login form reads.
+                let typed = all[0].body().replace("code=", "code=123456");
+                assert_eq!(parse_login(typed.as_bytes()), Ok(LoginForm::Code(s("123456"))));
+            }
+        }
+        let start = login(Lang::En, LoginView::Start);
+        assert!(forms(&start)[0].body().starts_with("request="));
+        assert_eq!(parse_login(forms(&start)[0].body().as_bytes()), Ok(LoginForm::RequestCode));
+    }
+
+    #[test]
+    fn the_login_page_says_what_happened() {
+        let en = |v| login(Lang::En, v);
+        let de = |v| login(Lang::De, v);
+        assert!(en(LoginView::CodeShown).contains("The code is on the device's display for 2 minutes"));
+        assert!(de(LoginView::CodeShown).contains("Der Code steht 2 Minuten lang auf dem Display"));
+        assert!(!en(LoginView::CodeShown).contains("class=\"n e\""));
+        assert!(!en(LoginView::Start).contains("class=\"n e\""));
+        let wrong = en(LoginView::Wrong { attempts_left: 4 });
+        assert!(wrong.contains("role=\"alert\">Wrong code. 4 tries left.</p>"), "{wrong}");
+        assert!(en(LoginView::Wrong { attempts_left: 1 }).contains("Wrong code. 1 try left."));
+        assert!(de(LoginView::Wrong { attempts_left: 5 }).contains("Falscher Code. Noch 5 Versuche."));
+        assert!(de(LoginView::Wrong { attempts_left: 1 }).contains("Falscher Code. Noch 1 Versuch."));
+        assert!(en(LoginView::Expired).contains("The code has expired"));
+        assert!(de(LoginView::Expired).contains("Der Code ist abgelaufen"));
+        let locked = en(LoginView::Locked { minutes_left: 9 });
+        assert!(locked.contains("Login is locked for about 9 min."), "{locked}");
+        assert!(locked.contains("Restarting the device") && locked.contains("ends the lock at once"));
+        let locked = de(LoginView::Locked { minutes_left: 1 });
+        assert!(locked.contains("noch etwa 1 min gesperrt"), "{locked}");
+        assert!(locked.contains("Ein Neustart des Ger\u{e4}ts"));
+        // A locked page offers no way to ask for or enter a code.
+        assert!(forms(&locked).is_empty());
+        assert!(forms(&en(LoginView::Locked { minutes_left: 5 })).is_empty());
+    }
+
+    #[test]
+    fn every_settings_page_has_a_log_out_button() {
+        for lang in LANGS {
+            for p in Page::ALL {
+                let html = render(p, lang, &filled(), &INFO);
+                assert_eq!(html.matches(LOGOUT_PATH).count(), 1, "{p:?}");
+                let at = html.find("<form class=\"lo\"").unwrap();
+                let form = &html[at..at + html[at..].find("</form>").unwrap()];
+                assert_eq!(attr(form, "action").as_deref(), Some("/logout"));
+                assert_eq!(attr(form, "method").as_deref(), Some("post"));
+                assert!(!form.contains("name="), "no fields");
+                let label = if lang == Lang::En { ">Log out</button>" } else { ">Abmelden</button>" };
+                assert!(form.ends_with(label), "{form}");
+                // After the settings, before the footer.
+                assert!(at < html.find("<p class=\"f\">").unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn the_paths_of_the_login_do_not_collide_with_pages() {
+        assert_eq!(Page::from_path(LOGIN_PATH), None);
+        assert_eq!(Page::from_path(LOGOUT_PATH), None);
     }
 }

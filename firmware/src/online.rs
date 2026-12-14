@@ -10,6 +10,7 @@ use crate::{
 };
 use core::fmt::Write as _;
 use cyd_core::{
+    http,
     influx::{self, IndoorSample, OutdoorSample},
     location,
     settings::Location,
@@ -268,9 +269,9 @@ async fn owm<'b>(
     settings::with(|s| {
         write!(
             path,
-            "/data/2.5/{endpoint}?lat={lat:.4}&lon={lon:.4}&units=metric&lang={lang}{extra}&appid={}",
-            s.owm_key
-        )
+            "/data/2.5/{endpoint}?lat={lat:.4}&lon={lon:.4}&units=metric&lang={lang}{extra}&appid="
+        )?;
+        http::write_query_value(&mut path, &s.owm_key)
     })
     .map_err(|_| Fetch::Failed)?;
     match net::get(stack, "api.openweathermap.org", 80, &path, buf).await {
@@ -327,14 +328,16 @@ async fn push_history(
     if body.is_empty() {
         return Ok(());
     }
-    let mut path: String<128> = String::new();
+    // Org and bucket are typed by the user: encode them, so they cannot
+    // add a parameter or a header line.
+    let mut path: String<256> = String::new();
     let mut auth: String<160> = String::new();
-    write!(
-        path,
-        "/api/v2/write?org={}&bucket={}&precision=s",
-        server.org, server.bucket
-    )
-    .map_err(|_| NetError::RequestTooLong)?;
+    let _ = path.push_str("/api/v2/write?org=");
+    http::write_query_value(&mut path, &server.org).map_err(|_| NetError::RequestTooLong)?;
+    let _ = path.push_str("&bucket=");
+    http::write_query_value(&mut path, &server.bucket).map_err(|_| NetError::RequestTooLong)?;
+    path.push_str("&precision=s")
+        .map_err(|_| NetError::RequestTooLong)?;
     write!(auth, "Token {}", server.token).map_err(|_| NetError::RequestTooLong)?;
     match net::post(
         stack,

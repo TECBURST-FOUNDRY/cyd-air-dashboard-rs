@@ -27,6 +27,7 @@ It is a rewrite of a C++/Arduino firmware in Rust: `no_std`, no RTOS, async task
 - [Setting it up](#setting-it-up)
 - [Using it](#using-it)
 - [Configuration](#configuration)
+- [Security](#security)
 - [Architecture](#architecture)
 - [Development](#development)
 - [Design notes](#design-notes)
@@ -126,11 +127,20 @@ All settings live on the device and are changed in a web browser. No app, no acc
 
 1. Scan the QR code with your phone, or join the hotspot by hand.
 2. The settings page usually opens by itself; otherwise open `http://192.168.4.1/`.
-3. Add your WiFi on the *WiFi* page and save. The device joins your network right away; the other pages hold the weather key, display, alarm and history settings.
+3. **Log in** (see below): the page asks for a code that the device shows on its display.
+4. Add your WiFi on the *WiFi* page and save. The device joins your network right away; the other pages hold the weather key, display, alarm and history settings.
 
-**Later.** The **Device** screen shows the page's address in your network, e.g. `http://192.168.1.52/`, with a QR code. Anyone in your WiFi can open it.
+**Later.** The **Device** screen shows the page's address in your network, e.g. `http://192.168.1.52/`, with a QR code. Anyone in your WiFi can open it, but changing settings needs a login.
 
-The settings are split into pages (WiFi, Weather, Display, Sensor & alarm, History) with an overview, in your browser's language. Changes take effect immediately, without a restart. Passwords and keys are write-only. The page shows whether one is set, never the value: leave the field empty to keep it, tick *clear* to remove it.
+**Logging in.** There is no password to remember; the display is the proof that you are at the device, like pairing a Bluetooth device:
+
+1. Open the settings page. Without a session it shows the login page with one button, *Show code on the device*.
+2. The device draws a 6-digit code over whatever screen is up and switches the backlight on, even if it was off. The code, a note that someone is logging in and the time left are the whole screen; a tap does not dismiss it.
+3. Type the code into the page. The browser gets a session and shows the settings; the display goes back to what it showed, and the backlight to the state it was in.
+
+A code is valid for 2 minutes; asking again while it is shown keeps the same code. After 6 wrong codes (counted over all browsers) login is locked for 10 minutes; unplugging and plugging in the device ends the lock at once. When the lock starts, the display shows a notice ("Settings login locked", minutes left, restart) for 2 minutes, so whoever is at the device sees it; after that it stays dark until the lock ends. A session ends after 30 minutes without a request, on *Log out* or on restart; two sessions can be open at a time, a third login ends the oldest.
+
+The settings are split into pages (WiFi, Weather, Display, Sensor & alarm, History) with an overview, in your browser's language. Changes take effect immediately, without a restart. Passwords and keys are write-only, even when logged in. The page shows whether one is set, never the value: leave the field empty to keep it, tick *clear* to remove it. Pointing the InfluxDB URL at another host needs the token entered again, so a stored token is never sent to a server it was not typed for.
 
 If none of your networks can be reached for 5 minutes, for example after moving or a new router, the hotspot opens again until the device is back online.
 
@@ -140,8 +150,9 @@ If none of your networks can be reached for 5 minutes, for example after moving 
 |---|---|
 | **Tap** | next screen (or wake the display) |
 | **Hold for 2 seconds** | display off / on; sensors, alarm and history keep running |
+| **Open the settings page** | login code on the display for 2 minutes (or the lock notice, see above); touch is ignored meanwhile |
 
-The backlight dims to 20 % during the quiet hours. Only a touch switches the display back on.
+The backlight dims to 20 % during the quiet hours. Only a touch switches the display back on. The one exception is the login screen, the code or the lock notice: it lights the display for its 2 minutes (at least 20 %, by day and at night) and then restores the previous state; a press that began during it does nothing afterwards. Alarms never switch the display on.
 
 Over the USB serial port (115200 baud), **`n`** shows the next screen and **`s`** sends a screenshot. `tools/screenshot.py` saves it as PNG (needs `pyserial`):
 
@@ -168,6 +179,19 @@ python3 tools/screenshot.py overview.png air.png weather.png
 
 Fixed timings, such as sensor and weather intervals, are in [`firmware/src/config.rs`](firmware/src/config.rs).
 
+## Security
+
+The settings can be changed by **someone who is at the display**: nothing else is needed, and nothing less. That is the whole model.
+
+- **Who can change settings.** Only a browser that entered the code from the display. The code never goes over the network, and it is shown only while someone is logging in. Six wrong codes lock login for 10 minutes (restarting the device ends the lock, but needs physical access); the display shows a lock notice for the first 2 minutes of it. Codes and tokens come from the hardware random number generator and are compared in constant time. A `POST` from another web site (any `Origin` that is not the device's own address) is refused before anything else, and the session cookie is `HttpOnly; SameSite=Strict`. A request for any other `Host` than the device's own IP is redirected to it first: in the setup hotspot every name resolves to the device, and no page may be shown under a foreign name.
+- **Someone on the WiFi can annoy, not get in.** Anyone in the same network can keep the login locked (one request for a code, then 6 wrong guesses, every 10 minutes), so the owner has to restart the device to log in. They can also light up the display for 2 minutes at a time by requesting codes. Sessions that are already open are not affected by the lock.
+- **Plain HTTP.** The pages are not encrypted. Anyone who can read your WiFi traffic can see the session cookie and take over the session, and can read the OpenWeatherMap key and the InfluxDB token when the device sends them: the weather request carries the key in its URL and the history push carries the token in a header, both over plain HTTP. Use a WiFi network you trust, and a long WPA2/WPA3 passphrase.
+- **The open setup hotspot.** `CYD-Air-XXXX` has no password, so anyone nearby can join it while it is open (no WiFi configured, or none reachable for 5 minutes) and can see the pages and the session cookie. They still cannot log in without reading the display. Whoever reads the display can, so do not leave a device in setup mode where strangers can see it. The WiFi passwords you type there cross the open hotspot unencrypted.
+- **At rest.** The settings, including secrets, sit unencrypted in flash (see [Configuration](#configuration)); someone holding the device can read them.
+- **Not covered.** HTTPS, and logins that survive a restart.
+
+The design is in [`docs/design/settings-login.md`](docs/design/settings-login.md).
+
 ## Architecture
 
 The workspace is split by what each part may depend on. Everything except `firmware` builds and tests on the host.
@@ -186,7 +210,7 @@ flowchart LR
 
 | Crate | Role | Tests |
 |---|---|---|
-| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 177 unit tests + doc test |
+| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 228 unit tests + doc test |
 | [`drivers`](drivers) | Device drivers on `embedded-hal` 1.0 traits, with bounded waits instead of endless busy loops. | bus traffic checked with `embedded-hal-mock` |
 | [`ui`](ui) | Draws a plain `View` struct onto any `embedded-graphics` target: the panel on the device, an image on the host. | render tests and PNG previews |
 | [`firmware`](firmware) | The glue: one Embassy task per device, sharing small values. | built in CI for `xtensa-esp32-none-elf` |
@@ -196,11 +220,11 @@ The firmware runs these tasks on one core:
 | Task | Does |
 |---|---|
 | `sensors` | reads both sensors every 10 s (5 s while warming up), corrects them and decides on alarms |
-| `display` | builds a `View` once a second, renders only what changed, polls touch every 20 ms, sets the backlight |
+| `display` | builds a `View` once a second, renders only what changed, polls touch every 20 ms, sets the backlight, shows the login code |
 | `buzzer` | plays clicks and alarms |
 | `wifi` | joins the strongest configured network, reconnects with backoff, opens the setup hotspot when needed |
 | `online` | clock (SNTP, hourly), location, weather (every 5 min), InfluxDB push (every 30 s) |
-| `web` | the settings pages, two listeners each in the home network and the hotspot |
+| `web` | the settings pages and the login, two listeners each in the home network and the hotspot |
 | `captive` | DHCP and DNS for the setup hotspot |
 
 ## Development

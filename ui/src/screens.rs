@@ -1,5 +1,7 @@
-//! The screens: overview, air quality, weather, device, and the first-setup
-//! screen that replaces them while the device has no WiFi to join.
+//! The screens: overview, air quality, weather, device, the first-setup
+//! screen that replaces them while the device has no WiFi to join, and the
+//! login screen that replaces everything while someone logs in to the
+//! settings.
 //!
 //! [`Dashboard::render`] draws a [`View`]. Every changing area is a region
 //! with a hash of what it shows (text, colour, value); a region is cleared
@@ -30,7 +32,9 @@ use crate::{
     font::{Align, Font, NUMBERS, SMALL, TITLE, TextStyle, draw_text},
     qr::{draw_qr, qr_size, wifi_join},
     theme,
-    view::{Air, Climate, Connection, DeviceInfo, Screen, SetupInfo, View, WeatherReason},
+    view::{
+        Air, Climate, Connection, DeviceInfo, LoginCode, LoginScreen, Screen, SetupInfo, View, WeatherReason,
+    },
 };
 
 const W: i32 = 320;
@@ -66,9 +70,12 @@ enum Region {
     DevNet,
     SetupQr,
     SetupSteps,
+    LoginText,
+    LoginCode,
+    LoginTime,
 }
 
-const REGIONS: usize = Region::SetupSteps as usize + 1;
+const REGIONS: usize = Region::LoginTime as usize + 1;
 
 /// FNV-1a, enough to notice a change.
 #[derive(Clone, Copy)]
@@ -103,11 +110,13 @@ impl Hasher {
     }
 }
 
-/// What is on screen: one of the four screens, or the setup screen.
+/// What is on screen: one of the four screens, the setup screen or the login
+/// screen.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {
     Screen(Screen),
     Setup,
+    Login,
 }
 
 /// Draw state: which screen is up and what each region shows.
@@ -136,7 +145,13 @@ impl Dashboard {
 
     /// Draws `view`, touching only regions whose content changed.
     pub fn render<D: DrawTarget<Color = Rgb565>>(&mut self, d: &mut D, view: &View) -> Result<(), D::Error> {
-        let shown = if view.setup.is_some() { Shown::Setup } else { Shown::Screen(view.screen) };
+        let shown = if view.login.is_some() {
+            Shown::Login
+        } else if view.setup.is_some() {
+            Shown::Setup
+        } else {
+            Shown::Screen(view.screen)
+        };
         if self.screen != Some(shown) {
             d.clear(theme::BG)?;
             self.hashes = [None; REGIONS];
@@ -146,17 +161,21 @@ impl Dashboard {
                 Shown::Screen(Screen::Air) => air_chrome(d, view.lang)?,
                 Shown::Screen(Screen::Weather) => weather_chrome(d)?,
                 Shown::Screen(Screen::Device) => device_chrome(d)?,
-                Shown::Setup => panel(d, 4, 34, 312, 192)?,
+                Shown::Setup | Shown::Login => panel(d, 4, 34, 312, 192)?,
             }
         }
         self.header(d, view, shown)?;
-        match (shown, &view.setup) {
-            (Shown::Screen(Screen::Overview), _) => self.overview(d, view)?,
-            (Shown::Screen(Screen::Air), _) => self.air(d, view)?,
-            (Shown::Screen(Screen::Weather), _) => self.weather(d, view)?,
-            (Shown::Screen(Screen::Device), _) => self.device(d, view.lang, &view.device)?,
-            (Shown::Setup, Some(setup)) => self.setup(d, view.lang, setup)?,
-            (Shown::Setup, None) => {}
+        match (shown, &view.setup, &view.login) {
+            (Shown::Screen(Screen::Overview), ..) => self.overview(d, view)?,
+            (Shown::Screen(Screen::Air), ..) => self.air(d, view)?,
+            (Shown::Screen(Screen::Weather), ..) => self.weather(d, view)?,
+            (Shown::Screen(Screen::Device), ..) => self.device(d, view.lang, &view.device)?,
+            (Shown::Setup, Some(setup), _) => self.setup(d, view.lang, setup)?,
+            (Shown::Login, _, Some(LoginScreen::Code(login))) => self.login(d, view.lang, *login)?,
+            (Shown::Login, _, Some(LoginScreen::Locked { minutes_left })) => {
+                self.login_locked(d, view.lang, *minutes_left)?;
+            }
+            (Shown::Setup, None, _) | (Shown::Login, _, None) => {}
         }
         if let Shown::Screen(screen) = shown {
             self.dots(d, screen)?;
@@ -197,6 +216,7 @@ impl Dashboard {
             Shown::Screen(Screen::Weather) => s.title_weather,
             Shown::Screen(Screen::Device) => s.title_device,
             Shown::Setup => s.title_setup,
+            Shown::Login => s.title_login,
         };
         if self.changed(d, Region::Title, Hasher::new().str(title), rect(4, 2, 140, 28), theme::BG)? {
             text(d, &TITLE, title, 8, 9, Align::Left, theme::HEADER, theme::BG)?;
@@ -539,6 +559,70 @@ impl Dashboard {
                     text(d, &TITLE, value, SETUP_TEXT_X, value_y, Align::Left, theme::HEADER, theme::PANEL)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    // ── Login ─────────────────────────────────────────────────────────
+
+    fn login<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        d: &mut D,
+        lang: Lang,
+        login: LoginCode,
+    ) -> Result<(), D::Error> {
+        let s = strings(lang);
+
+        let hash = Hasher::new().str(s.login_hint).str(s.login_hint2);
+        if self.changed(d, Region::LoginText, hash, rect(8, 38, 304, 56), theme::PANEL)? {
+            let (l1, l2) = (fit(&SMALL, s.login_hint, 296), fit(&SMALL, s.login_hint2, 296));
+            text(d, &SMALL, &l1, W / 2, 52, Align::Center, theme::TEXT, theme::PANEL)?;
+            text(d, &SMALL, &l2, W / 2, 74, Align::Center, theme::TEXT, theme::PANEL)?;
+        }
+
+        let digits = format::login_code(login.code);
+        let hash = Hasher::new().str(&digits);
+        if self.changed(d, Region::LoginCode, hash, rect(8, 98, 304, 70), theme::PANEL)? {
+            text(d, &NUMBERS, &digits, W / 2, 114, Align::Center, theme::HEADER, theme::PANEL)?;
+        }
+
+        let left = format::minutes_seconds(login.seconds_left);
+        let hash = Hasher::new().str(s.login_valid).str(&left);
+        if self.changed(d, Region::LoginTime, hash, rect(8, 176, 304, 36), theme::PANEL)? {
+            let mut line: String<64> = String::new();
+            let _ = write!(line, "{}{left}", s.login_valid);
+            text(d, &SMALL, &line, W / 2, 188, Align::Center, theme::TEXT_DIM, theme::PANEL)?;
+        }
+        Ok(())
+    }
+
+    /// The lock notice, in the places of the code screen.
+    fn login_locked<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        d: &mut D,
+        lang: Lang,
+        minutes_left: u8,
+    ) -> Result<(), D::Error> {
+        let s = strings(lang);
+
+        let hash = Hasher::new().str(s.login_locked).str(s.login_locked2);
+        if self.changed(d, Region::LoginText, hash, rect(8, 38, 304, 56), theme::PANEL)? {
+            let (l1, l2) = (fit(&SMALL, s.login_locked, 296), fit(&SMALL, s.login_locked2, 296));
+            text(d, &SMALL, &l1, W / 2, 52, Align::Center, theme::TEXT, theme::PANEL)?;
+            text(d, &SMALL, &l2, W / 2, 74, Align::Center, theme::TEXT, theme::PANEL)?;
+        }
+
+        let mut line: String<64> = String::new();
+        let _ = write!(line, "{}{minutes_left}{}", s.login_unlocks, s.login_minutes);
+        let hash = Hasher::new().str(&line);
+        if self.changed(d, Region::LoginCode, hash, rect(8, 98, 304, 70), theme::PANEL)? {
+            text(d, &TITLE, &fit(&TITLE, &line, 296), W / 2, 124, Align::Center, theme::WARN, theme::PANEL)?;
+        }
+
+        let hash = Hasher::new().str(s.login_restart);
+        if self.changed(d, Region::LoginTime, hash, rect(8, 176, 304, 36), theme::PANEL)? {
+            let l = fit(&SMALL, s.login_restart, 296);
+            text(d, &SMALL, &l, W / 2, 188, Align::Center, theme::TEXT_DIM, theme::PANEL)?;
         }
         Ok(())
     }

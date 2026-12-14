@@ -5,8 +5,8 @@ use cyd_core::{air::SensorState, text::Lang, time::LocalDateTime};
 use cyd_ui::{
     screens::Dashboard,
     view::{
-        Air, Climate, Connection, DeviceInfo, Forecast, Screen, SetupInfo, SunEvent, View, Weather,
-        WeatherReason,
+        Air, Climate, Connection, DeviceInfo, Forecast, LoginCode, LoginScreen, Screen, SetupInfo, SunEvent,
+        View, Weather, WeatherReason,
     },
 };
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*};
@@ -59,7 +59,14 @@ fn sample(lang: Lang, screen: Screen) -> View {
             version: "0.3.0",
         },
         setup: None,
+        login: None,
     }
+}
+
+fn setup_sample() -> View {
+    let mut v = sample(Lang::De, Screen::Overview);
+    v.setup = Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") });
+    v
 }
 
 fn save(view: &View, path: &str) {
@@ -85,6 +92,12 @@ fn main() {
         let mut setup = sample(lang, Screen::Overview);
         setup.setup = Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") });
         save(&setup, &format!("{dir}/setup-{tag}.png"));
+        let mut login = sample(lang, Screen::Weather);
+        login.login = Some(LoginScreen::Code(LoginCode { code: 12_345, seconds_left: 102 }));
+        save(&login, &format!("{dir}/login-{tag}.png"));
+        let mut locked = sample(lang, Screen::Weather);
+        locked.login = Some(LoginScreen::Locked { minutes_left: 10 });
+        save(&locked, &format!("{dir}/login-locked-{tag}.png"));
     }
     // Edge cases: warming up and offline, stuffy air
     let mut warm = sample(Lang::En, Screen::Overview);
@@ -104,5 +117,8 @@ fn main() {
     weak.device.rssi = Some(-78);
     weak.device.url = s("http://cyd-air-quality-living-room.local/");
     save(&weak, &format!("{dir}/device-weak-long.png"));
+    let mut login_setup = setup_sample();
+    login_setup.login = Some(LoginScreen::Code(LoginCode { code: 987_654, seconds_left: 7 }));
+    save(&login_setup, &format!("{dir}/login-over-setup.png"));
     let _ = Rgb565::BLACK;
 }

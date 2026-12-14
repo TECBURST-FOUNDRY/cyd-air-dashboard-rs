@@ -142,6 +142,21 @@ pub fn clock(hour: u8, minute: u8) -> Text {
     build(|out| write!(out, "{:02}:{:02}", hour % 24, minute % 60))
 }
 
+/// Formats a login code as two groups of three digits: `"012 345"`. Numbers
+/// above 999 999 show their last six digits.
+#[must_use]
+pub fn login_code(code: u32) -> Text {
+    let code = code % 1_000_000;
+    build(|out| write!(out, "{:03} {:03}", code / 1000, code % 1000))
+}
+
+/// Formats seconds as `"1:42"` (minutes without a leading zero); at most
+/// `"1092:15"`, the largest value of a `u16`.
+#[must_use]
+pub fn minutes_seconds(seconds: u16) -> Text {
+    build(|out| write!(out, "{}:{:02}", seconds / 60, seconds % 60))
+}
+
 /// Formats a full hour: `"15:00"` in English, `"15 Uhr"` in German.
 #[must_use]
 pub fn hour(hour: u8, lang: Lang) -> Text {
@@ -364,6 +379,26 @@ mod tests {
         assert_eq!(rain_chance(0.05, En), "dry");
         assert_eq!(rain_chance(0.10, En), "10 % rain");
         assert_eq!(rain_chance(0.09, En), "dry");
+    }
+
+    #[test]
+    fn login_codes_have_two_groups_and_leading_zeros() {
+        assert_eq!(login_code(123_456).as_str(), "123 456");
+        assert_eq!(login_code(12_345).as_str(), "012 345");
+        assert_eq!(login_code(0).as_str(), "000 000");
+        assert_eq!(login_code(999_999).as_str(), "999 999");
+        assert_eq!(login_code(1_234_567).as_str(), "234 567");
+        assert_eq!(login_code(u32::MAX).as_str(), "967 295");
+    }
+
+    #[test]
+    fn time_left_is_minutes_and_seconds() {
+        assert_eq!(minutes_seconds(120).as_str(), "2:00");
+        assert_eq!(minutes_seconds(102).as_str(), "1:42");
+        assert_eq!(minutes_seconds(59).as_str(), "0:59");
+        assert_eq!(minutes_seconds(1).as_str(), "0:01");
+        assert_eq!(minutes_seconds(0).as_str(), "0:00");
+        assert_eq!(minutes_seconds(u16::MAX).as_str(), "1092:15");
     }
 
     #[test]

@@ -159,6 +159,29 @@ pub struct SetupInfo {
     pub url: String<48>,
 }
 
+/// A login in progress: the code someone must read here and type into the
+/// settings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoginCode {
+    /// The code, 0 to 999 999; shown with leading zeros as `012 345`.
+    pub code: u32,
+    /// Whole seconds it can still be entered.
+    pub seconds_left: u16,
+}
+
+/// What the login screen shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginScreen {
+    /// A code to read here and type into the settings page.
+    Code(LoginCode),
+    /// The login is locked after too many wrong codes; shown for a while
+    /// when the lock starts, so whoever is at the device sees it.
+    Locked {
+        /// Whole minutes until it unlocks (at least 1).
+        minutes_left: u8,
+    },
+}
+
 /// Everything one frame shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -182,4 +205,7 @@ pub struct View {
     pub device: DeviceInfo,
     /// While `Some`, the setup screen replaces whatever `screen` says.
     pub setup: Option<SetupInfo>,
+    /// While `Some`, the login screen replaces everything else, the setup
+    /// screen included.
+    pub login: Option<LoginScreen>,
 }

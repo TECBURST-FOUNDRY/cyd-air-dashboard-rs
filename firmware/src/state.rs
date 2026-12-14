@@ -4,7 +4,7 @@
 //! nobody holds a lock across an await.
 
 use core::cell::RefCell;
-use cyd_core::air::SensorState;
+use cyd_core::{air::SensorState, auth::Auth};
 use cyd_ui::view::{Air, Climate};
 use embassy_sync::{
     blocking_mutex::Mutex, blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal,
@@ -51,14 +51,19 @@ impl<T: Clone> Shared<T> {
         self.0.lock(|c| *c.borrow_mut() = value);
     }
 
-    /// Changes the value in place.
-    pub fn update(&self, f: impl FnOnce(&mut T)) {
-        self.0.lock(|c| f(&mut c.borrow_mut()));
+    /// Changes the value in place and returns what `f` returns.
+    pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        self.0.lock(|c| f(&mut c.borrow_mut()))
     }
 }
 
 /// Written by the sensor task, read by the display.
 pub static READINGS: Shared<Readings> = Shared::new(Readings::BOOT);
+
+/// The settings login: codes, wrong tries, lock and sessions. Written by the
+/// web server, read by the display (which shows the code while one is valid).
+/// Lost on restart, on purpose.
+pub static AUTH: Shared<Auth> = Shared::new(Auth::new());
 
 /// Sounds for the buzzer task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

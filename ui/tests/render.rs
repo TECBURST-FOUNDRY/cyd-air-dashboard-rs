@@ -4,8 +4,8 @@ use cyd_core::{air::SensorState, text::Lang, time::LocalDateTime};
 use cyd_ui::{
     screens::Dashboard,
     view::{
-        Air, Climate, Connection, DeviceInfo, Forecast, Screen, SetupInfo, SunEvent, View, Weather,
-        WeatherReason,
+        Air, Climate, Connection, DeviceInfo, Forecast, LoginCode, LoginScreen, Screen, SetupInfo, SunEvent,
+        View, Weather, WeatherReason,
     },
 };
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*, primitives::Rectangle};
@@ -79,7 +79,14 @@ fn view(lang: Lang, screen: Screen) -> View {
             version: "0.3.0",
         },
         setup: None,
+        login: None,
     }
+}
+
+fn login_view(lang: Lang, screen: Screen, seconds_left: u16) -> View {
+    let mut v = view(lang, screen);
+    v.login = Some(LoginScreen::Code(LoginCode { code: 12_345, seconds_left }));
+    v
 }
 
 fn setup_view(lang: Lang) -> View {
@@ -206,4 +213,110 @@ fn stuffy_air_does_not_blink() {
     let mut d = Counter { pixels: 0 };
     dash.render(&mut d, &v).unwrap();
     assert_eq!(d.pixels, 0);
+}
+
+#[test]
+fn the_login_screen_renders_over_every_screen_in_every_language() {
+    for lang in [Lang::En, Lang::De] {
+        for screen in [Screen::Overview, Screen::Air, Screen::Weather, Screen::Device] {
+            let mut d = Counter { pixels: 0 };
+            Dashboard::new().render(&mut d, &login_view(lang, screen, 102)).unwrap();
+            assert!(d.pixels >= 320 * 240, "{lang:?} {screen:?} login drew {}", d.pixels);
+        }
+        // Over the setup screen too.
+        let mut v = setup_view(lang);
+        v.login = Some(LoginScreen::Code(LoginCode { code: 999_999, seconds_left: 120 }));
+        let mut d = Counter { pixels: 0 };
+        Dashboard::new().render(&mut d, &v).unwrap();
+        assert!(d.pixels >= 320 * 240, "{lang:?} login over setup drew {}", d.pixels);
+    }
+}
+
+#[test]
+fn the_login_screen_hides_what_is_under_it_and_ignores_the_selected_screen() {
+    let mut dash = Dashboard::new();
+    dash.render(&mut Counter { pixels: 0 }, &view(Lang::En, Screen::Weather)).unwrap();
+    dash.render(&mut Counter { pixels: 0 }, &login_view(Lang::En, Screen::Weather, 100)).unwrap();
+    // Another screen selected underneath (a tap) changes nothing on the login screen.
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &login_view(Lang::En, Screen::Air, 100)).unwrap();
+    assert_eq!(d.pixels, 0);
+}
+
+#[test]
+fn only_the_time_left_is_redrawn_each_second() {
+    let mut dash = Dashboard::new();
+    dash.render(&mut Counter { pixels: 0 }, &login_view(Lang::De, Screen::Overview, 100)).unwrap();
+    let mut same = Counter { pixels: 0 };
+    dash.render(&mut same, &login_view(Lang::De, Screen::Overview, 100)).unwrap();
+    assert_eq!(same.pixels, 0);
+    let mut tick = Counter { pixels: 0 };
+    dash.render(&mut tick, &login_view(Lang::De, Screen::Overview, 99)).unwrap();
+    assert!(tick.pixels > 0 && tick.pixels < 320 * 40, "redrew {} pixels", tick.pixels);
+}
+
+#[test]
+fn leaving_the_login_returns_to_the_screen_underneath() {
+    let mut dash = Dashboard::new();
+    dash.render(&mut Counter { pixels: 0 }, &login_view(Lang::En, Screen::Air, 10)).unwrap();
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &view(Lang::En, Screen::Air)).unwrap();
+    assert!(d.pixels >= 320 * 240);
+    // And a new login starts from a clean screen again.
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &login_view(Lang::En, Screen::Air, 120)).unwrap();
+    assert!(d.pixels >= 320 * 240);
+}
+
+#[test]
+fn a_new_code_redraws_the_digits() {
+    let mut dash = Dashboard::new();
+    dash.render(&mut Counter { pixels: 0 }, &login_view(Lang::En, Screen::Overview, 120)).unwrap();
+    let mut v = login_view(Lang::En, Screen::Overview, 120);
+    v.login = Some(LoginScreen::Code(LoginCode { code: 54_321, seconds_left: 120 }));
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &v).unwrap();
+    assert!(d.pixels > 0 && d.pixels < 320 * 100, "redrew {} pixels", d.pixels);
+}
+
+fn locked_view(lang: Lang, screen: Screen, minutes_left: u8) -> View {
+    let mut v = view(lang, screen);
+    v.login = Some(LoginScreen::Locked { minutes_left });
+    v
+}
+
+#[test]
+fn the_lock_notice_renders_over_every_screen_in_every_language() {
+    for lang in [Lang::En, Lang::De] {
+        for screen in [Screen::Overview, Screen::Air, Screen::Weather, Screen::Device] {
+            let mut d = Counter { pixels: 0 };
+            Dashboard::new().render(&mut d, &locked_view(lang, screen, 10)).unwrap();
+            assert!(d.pixels >= 320 * 240, "{lang:?} {screen:?} lock drew {}", d.pixels);
+        }
+        let mut v = setup_view(lang);
+        v.login = Some(LoginScreen::Locked { minutes_left: 1 });
+        let mut d = Counter { pixels: 0 };
+        Dashboard::new().render(&mut d, &v).unwrap();
+        assert!(d.pixels >= 320 * 240, "{lang:?} lock over setup drew {}", d.pixels);
+    }
+}
+
+#[test]
+fn the_lock_notice_replaces_the_code_and_only_the_minutes_are_redrawn() {
+    let mut dash = Dashboard::new();
+    dash.render(&mut Counter { pixels: 0 }, &login_view(Lang::En, Screen::Overview, 3)).unwrap();
+    // The code screen turns into the notice without a full clear.
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &locked_view(Lang::En, Screen::Overview, 10)).unwrap();
+    assert!(d.pixels > 0 && d.pixels < 320 * 240, "redrew {} pixels", d.pixels);
+    let mut same = Counter { pixels: 0 };
+    dash.render(&mut same, &locked_view(Lang::En, Screen::Air, 10)).unwrap();
+    assert_eq!(same.pixels, 0);
+    let mut tick = Counter { pixels: 0 };
+    dash.render(&mut tick, &locked_view(Lang::En, Screen::Overview, 9)).unwrap();
+    assert!(tick.pixels > 0 && tick.pixels < 320 * 100, "redrew {} pixels", tick.pixels);
+    // Back to a code: the digits come back.
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &login_view(Lang::En, Screen::Overview, 120)).unwrap();
+    assert!(d.pixels > 0 && d.pixels < 320 * 240, "redrew {} pixels", d.pixels);
 }

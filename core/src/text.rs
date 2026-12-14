@@ -99,6 +99,24 @@ define_strings! {
     title_device: &'static str,
     /// Title of the first-setup screen.
     title_setup: &'static str,
+    /// Title of the settings login screen.
+    title_login: &'static str,
+    /// Login screen, first line: someone is logging in to the settings.
+    login_hint: &'static str,
+    /// Login screen, second line: where to enter the code.
+    login_hint2: &'static str,
+    /// Prefix before the time left on the login screen ("1:42").
+    login_valid: &'static str,
+    /// Lock notice, first line: the login is locked.
+    login_locked: &'static str,
+    /// Lock notice, second line: why.
+    login_locked2: &'static str,
+    /// Lock notice: prefix before the minutes left ("Unlocks in 10 min").
+    login_unlocks: &'static str,
+    /// Lock notice: unit after the minutes left.
+    login_minutes: &'static str,
+    /// Lock notice, last line: the way to end the lock sooner.
+    login_restart: &'static str,
     /// Heading of the outdoor column.
     outside: &'static str,
     /// Heading of the indoor column.
@@ -266,6 +284,15 @@ static EN: Strings = Strings {
     title_weather: "WEATHER",
     title_device: "DEVICE",
     title_setup: "SETUP",
+    title_login: "LOGIN",
+    login_hint: "Someone is logging in to the settings.",
+    login_hint2: "Enter this code in the browser.",
+    login_valid: "Valid for ",
+    login_locked: "Settings login locked.",
+    login_locked2: "Too many wrong codes.",
+    login_unlocks: "Unlocks in ",
+    login_minutes: " min",
+    login_restart: "Or restart the device.",
     outside: "OUTSIDE",
     inside: "INSIDE",
     scale_good: "good",
@@ -363,6 +390,15 @@ static DE: Strings = Strings {
     title_weather: "WETTER",
     title_device: "GERÄT",
     title_setup: "EINRICHTUNG",
+    title_login: "ANMELDUNG",
+    login_hint: "Anmeldung bei den Einstellungen.",
+    login_hint2: "Diesen Code im Browser eingeben.",
+    login_valid: "Noch gültig: ",
+    login_locked: "Anmeldung gesperrt.",
+    login_locked2: "Zu viele falsche Codes.",
+    login_unlocks: "Entsperrt in ",
+    login_minutes: " Min.",
+    login_restart: "Oder Gerät neu starten.",
     outside: "DRAUSSEN",
     inside: "DRINNEN",
     scale_good: "gut",

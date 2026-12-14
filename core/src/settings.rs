@@ -233,6 +233,9 @@ pub enum Problem {
     Full,
     /// Anything else: bad syntax, too short, duplicate.
     Invalid,
+    /// The InfluxDB URL points to another host but the stored token would
+    /// stay: it must be entered again for the new server.
+    TokenForNewHost,
 }
 
 /// The first problem found in a [`Settings`] value or a submitted form.
@@ -306,8 +309,17 @@ impl Writer<'_> {
     }
 }
 
+/// `true` if `s` has a control character (below 0x20 or 0x7F): it would break
+/// a request line or a header if it got that far.
+fn has_control(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7F)
+}
+
+/// Stored text; `None` (so the default) for bad UTF-8, a value that is too
+/// long, or one with a control character, like every other invalid value.
 fn text<const N: usize>(bytes: &[u8]) -> Option<String<N>> {
-    String::try_from(core::str::from_utf8(bytes).ok()?).ok()
+    let s = core::str::from_utf8(bytes).ok().filter(|s| !has_control(s))?;
+    String::try_from(s).ok()
 }
 
 /// How many networks the legacy tags 1..=6 can carry.
@@ -469,6 +481,7 @@ impl Settings {
     ///
     /// A [`FieldError`] naming the field and what is wrong with it.
     pub fn validate(&self) -> Result<(), FieldError> {
+        self.check_text()?;
         for (i, n) in self.networks.iter().enumerate() {
             if n.ssid.is_empty() {
                 return Err(err(Field::Ssid, Problem::Required));
@@ -515,6 +528,27 @@ impl Settings {
             }
         }
         Ok(())
+    }
+}
+
+impl Settings {
+    /// No text field has a control character (below 0x20, 0x7F), so a stored
+    /// value can never reach a request line or header.
+    fn check_text(&self) -> Result<(), FieldError> {
+        let bad = |s: &str, field| if has_control(s) { Err(err(field, Problem::Invalid)) } else { Ok(()) };
+        for n in &self.networks {
+            bad(&n.ssid, Field::Ssid)?;
+            bad(&n.password, Field::Password)?;
+        }
+        bad(&self.owm_key, Field::OwmKey)?;
+        if let Location::Fixed { city, .. } = &self.location {
+            bad(city, Field::City)?;
+        }
+        bad(&self.timezone, Field::Timezone)?;
+        bad(&self.influx.url, Field::InfluxUrl)?;
+        bad(&self.influx.org, Field::InfluxOrg)?;
+        bad(&self.influx.bucket, Field::InfluxBucket)?;
+        bad(&self.influx.token, Field::InfluxToken)
     }
 }
 
@@ -916,6 +950,55 @@ mod tests {
         st.temp_offset = -20.0;
         st.quiet_from = 7;
         st.quiet_to = 7;
+        assert_eq!(st.validate(), Ok(()));
+    }
+
+    #[test]
+    fn validate_rejects_control_characters_in_every_text_field() {
+        for bad in ["a\nb", "a\rb", "a\0b", "a\tb", "a\x1fb", "a\x7fb", "\n"] {
+            let check = |f: fn(&mut Settings, &str), field: Field| {
+                let mut st = filled();
+                f(&mut st, bad);
+                assert_eq!(st.validate(), Err(err(field, Problem::Invalid)), "{field:?} {bad:?}");
+            };
+            check(|st, v| st.networks[0].ssid = s(v), Field::Ssid);
+            check(|st, v| st.networks[0].password = s(v), Field::Password);
+            check(|st, v| st.owm_key = s(v), Field::OwmKey);
+            check(
+                |st, v| st.location = Location::Fixed { city: s(v), latitude: 1.0, longitude: 2.0 },
+                Field::City,
+            );
+            check(|st, v| st.timezone = s(v), Field::Timezone);
+            check(|st, v| st.influx.url = s(v), Field::InfluxUrl);
+            check(|st, v| st.influx.org = s(v), Field::InfluxOrg);
+            check(|st, v| st.influx.bucket = s(v), Field::InfluxBucket);
+            check(|st, v| st.influx.token = s(v), Field::InfluxToken);
+        }
+        // Printable characters, also non-ASCII, are fine.
+        let mut st = filled();
+        st.networks[0].ssid = s("Caf\u{e9} ~");
+        assert_eq!(st.validate(), Ok(()));
+    }
+
+    #[test]
+    fn decode_drops_text_with_control_characters() {
+        let mut p = std::vec::Vec::new();
+        let mut put = |t: u8, v: &[u8]| {
+            p.push(t);
+            p.push(u8::try_from(v.len()).unwrap());
+            p.extend_from_slice(v);
+        };
+        put(tag::OWM_KEY, b"key\r\nHost: x");
+        put(tag::INFLUX_TOKEN, b"t\x7f");
+        put(tag::INFLUX_ORG, b"org");
+        put(tag::NETWORK, &[2, b'a', b'b', b'p', b'\n', b'w']); // bad password
+        put(tag::NETWORK, &[3, b'a', b'\0', b'b']); // bad SSID
+        put(tag::NETWORK, &[2, b'o', b'k', b'p', b'w', b'1', b'2', b'3', b'4', b'5', b'6']);
+        let st = Settings::decode(&p);
+        assert_eq!(st.owm_key.as_str(), "");
+        assert_eq!(st.influx.token.as_str(), "");
+        assert_eq!(st.influx.org.as_str(), "org");
+        assert_eq!(st.networks.as_slice(), &[net("ok", "pw123456")]);
         assert_eq!(st.validate(), Ok(()));
     }
 

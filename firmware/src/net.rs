@@ -118,7 +118,7 @@ pub async fn post(
     authorization: &str,
     body: &[u8],
 ) -> Result<u16, NetError> {
-    let mut head: String<512> = String::new();
+    let mut head: String<704> = String::new();
     http::write_post_header(
         &mut head,
         host,

@@ -22,10 +22,17 @@
 //! the [`Page::Alarm`] page, which browsers omit when unchecked). Fields that
 //! belong to another page, unknown names and unknown values of the `loc` and
 //! `lang` selects are ignored.
+//!
+//! Text fields may not contain control characters (below 0x20 and 0x7F,
+//! after percent-decoding). Pointing the InfluxDB URL at another host needs
+//! the token entered again, so a stored token never goes to a server it was
+//! not typed for ([`Problem::TokenForNewHost`]).
+//!
+//! The login page has its own tiny form: [`parse_login`].
 
 use heapless::String;
 
-use crate::settings::{Field, FieldError, Influx, Location, Network, Problem, Settings};
+use crate::settings::{Field, FieldError, Influx, Location, Network, Problem, Settings, influx_endpoint};
 use crate::text::Lang;
 use crate::web::{Page, TIMEZONES};
 
@@ -69,7 +76,8 @@ fn err(field: Field, problem: Problem) -> FieldError {
     FieldError { field, problem }
 }
 
-/// Decodes `%XX` and `+` into a string of at most `N` bytes.
+/// Decodes `%XX` and `+` into a string of at most `N` bytes without control
+/// characters.
 fn decode<const N: usize>(raw: &[u8], field: Field) -> Result<String<N>, FieldError> {
     let mut bytes = heapless::Vec::<u8, N>::new();
     let mut i = 0;
@@ -85,6 +93,9 @@ fn decode<const N: usize>(raw: &[u8], field: Field) -> Result<String<N>, FieldEr
             }
             other => other,
         };
+        if b < 0x20 || b == 0x7F {
+            return Err(err(field, Problem::Invalid));
+        }
         bytes.push(b).map_err(|_| err(field, Problem::TooLong))?;
         i += 1;
     }
@@ -195,7 +206,7 @@ impl Raw {
             Page::Weather => self.apply_weather(&mut s, current)?,
             Page::Display => self.apply_display(&mut s)?,
             Page::Alarm => self.apply_alarm(&mut s)?,
-            Page::History => self.apply_history(&mut s, current),
+            Page::History => self.apply_history(&mut s, current)?,
         }
         s.validate()?;
         Ok(s)
@@ -307,13 +318,64 @@ impl Raw {
         Ok(())
     }
 
-    fn apply_history(self, s: &mut Settings, current: &Settings) {
+    fn apply_history(self, s: &mut Settings, current: &Settings) -> Result<(), FieldError> {
         s.influx = Influx {
             url: self.influx_url.as_ref().map_or_else(|| current.influx.url.clone(), trimmed),
             org: self.influx_org.as_ref().map_or_else(|| current.influx.org.clone(), trimmed),
             bucket: self.influx_bucket.as_ref().map_or_else(|| current.influx.bucket.clone(), trimmed),
             token: secret(self.influx_token.as_ref(), self.clear_influx_token, &current.influx.token),
         };
+        // A stored token that stays must not go to a host it was not entered for.
+        let entered = self.influx_token.as_ref().is_some_and(|t| !trimmed(t).is_empty());
+        if !entered
+            && !s.influx.token.is_empty()
+            && let Some(new) = host_of(&s.influx.url)
+            && host_of(&current.influx.url).is_none_or(|old| !old.eq_ignore_ascii_case(new))
+        {
+            return Err(err(Field::InfluxToken, Problem::TokenForNewHost));
+        }
+        Ok(())
+    }
+}
+
+fn host_of(url: &str) -> Option<&str> {
+    influx_endpoint(url).map(|(host, _)| host)
+}
+
+/// What the login page posts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginForm {
+    /// `request=1`: show a code on the device.
+    RequestCode,
+    /// `code=...`: the code as typed (still with its spaces). Anything that
+    /// cannot be decoded, is too long or has control characters becomes an
+    /// empty string, which is simply a wrong code.
+    Code(String<32>),
+}
+
+/// Reads the body posted to the login page. `code` wins over `request`.
+///
+/// # Errors
+///
+/// [`Problem::Invalid`] on [`Field::Request`] when the body has neither.
+pub fn parse_login(body: &[u8]) -> Result<LoginForm, FieldError> {
+    let mut request = false;
+    let mut code = None;
+    for pair in body.split(|b| *b == b'&').filter(|p| !p.is_empty()) {
+        let (key, value) = match pair.iter().position(|b| *b == b'=') {
+            Some(i) => (&pair[..i], &pair[i + 1..]),
+            None => (pair, &pair[pair.len()..]),
+        };
+        match key {
+            b"request" => request = value == b"1",
+            b"code" => code = Some(decode::<32>(value, Field::Request).unwrap_or_default()),
+            _ => {}
+        }
+    }
+    match (code, request) {
+        (Some(code), _) => Ok(LoginForm::Code(code)),
+        (None, true) => Ok(LoginForm::RequestCode),
+        (None, false) => Err(err(Field::Request, Problem::Invalid)),
     }
 }
 
@@ -438,6 +500,132 @@ mod tests {
         // Unknown fields and fields of other pages are not decoded at all.
         assert!(run(Page::Weather, "whatever=%zz&ssid=%zz&bright=%zz").is_ok());
         assert!(apply(Page::Alarm, &base(), &[0xFF, 0xFE, b'=', 0xFF, b'&', b'x']).is_ok());
+    }
+
+    // --- control characters -------------------------------------------------------------------
+
+    #[test]
+    fn control_characters_are_rejected_in_every_text_field() {
+        let fields: [(Page, &str, Field); 14] = [
+            (Page::Wifi, "action=add&ssid", Field::Ssid),
+            (Page::Wifi, "action=add&ssid=x&pass", Field::Password),
+            (Page::Wifi, "action", Field::Request),
+            (Page::Wifi, "action=remove&index", Field::Request),
+            (Page::Weather, "owm_key", Field::OwmKey),
+            (Page::Weather, "city", Field::City),
+            (Page::Weather, "lat", Field::Latitude),
+            (Page::Display, "tz_custom", Field::Timezone),
+            (Page::Display, "bright", Field::Brightness),
+            (Page::Alarm, "offset", Field::TempOffset),
+            (Page::History, "influx_url", Field::InfluxUrl),
+            (Page::History, "influx_org", Field::InfluxOrg),
+            (Page::History, "influx_bucket", Field::InfluxBucket),
+            (Page::History, "influx_token", Field::InfluxToken),
+        ];
+        // Every byte below 0x20 and 0x7F, as an escape; `%09` (tab) and `%0A` too.
+        let mut bad: std::vec::Vec<u8> = (0..0x20).collect();
+        bad.push(0x7F);
+        for (page, name, field) in fields {
+            for b in &bad {
+                let body = std::format!("{name}=ab%{b:02X}cd");
+                fail(page, &body, field, Problem::Invalid);
+            }
+        }
+        // As a raw byte in the body, not only escaped.
+        fail(Page::Weather, "city=a\nb", Field::City, Problem::Invalid);
+        fail(Page::Weather, "city=a\u{7f}b", Field::City, Problem::Invalid);
+        // `+` is a space, which is fine; so are non-ASCII letters and 0x20/0x7E.
+        assert!(run(Page::Weather, "city=a+b%7E%C3%A4").is_ok());
+        // A field of another page is never decoded, so it cannot fail the request.
+        assert!(run(Page::Display, "city=%00&bright=50").is_ok());
+    }
+
+    // --- the token and a new server -----------------------------------------------------------
+
+    fn history(url: &str, token: &str, extra: &str) -> Result<Settings, FieldError> {
+        let body = std::format!(
+            "influx_url={}&influx_token={token}{extra}",
+            url.replace(':', "%3A").replace('/', "%2F")
+        );
+        run(Page::History, &body)
+    }
+
+    #[test]
+    fn another_host_needs_the_token_again() {
+        let new = FieldError { field: Field::InfluxToken, problem: Problem::TokenForNewHost };
+        // base(): http://h:8086 with token "tok".
+        assert_eq!(history("http://evil.example:8086", "", ""), Err(new));
+        assert_eq!(history("http://10.0.0.9", "", ""), Err(new));
+        assert_eq!(history("http://h2:8086", "   ", ""), Err(new), "a blank token is no token");
+        // The field missing altogether is the same.
+        assert_eq!(run(Page::History, "influx_url=http%3A%2F%2Fevil"), Err(new));
+        // Entering a token (even the same text) lets the host change.
+        let got = history("http://evil.example:8086", "newtok", "").unwrap();
+        assert_eq!(
+            (got.influx.url.as_str(), got.influx.token.as_str()),
+            ("http://evil.example:8086", "newtok")
+        );
+        assert!(history("http://evil.example:8086", "tok", "").is_ok());
+        // Clearing the token sends nothing anywhere: fine.
+        let got = history("http://evil.example:8086", "", "&clear_influx_token=on").unwrap();
+        assert!(got.influx.token.is_empty());
+    }
+
+    #[test]
+    fn the_same_host_keeps_its_token() {
+        // Port, a trailing slash and letter case do not change the host.
+        for url in ["http://h:8086", "http://h", "http://h:9999", "http://H:8086/", "HTTP://h:1"] {
+            let got = history(url, "", "").unwrap();
+            assert_eq!(got.influx.token.as_str(), "tok", "{url}");
+            assert_eq!(got.influx.url.as_str(), url);
+        }
+        // Org and bucket alone are no reason to ask.
+        assert!(run(Page::History, "influx_org=other&influx_bucket=x").is_ok());
+    }
+
+    #[test]
+    fn without_a_stored_token_any_host_is_fine() {
+        let mut st = base();
+        st.influx.token = String::new();
+        let go = |body: &str| apply(Page::History, &st, body.as_bytes());
+        assert!(go("influx_url=http%3A%2F%2Felsewhere%3A8086&influx_token=").is_ok());
+        let empty = Settings { influx: Influx::default(), ..Settings::default() };
+        let got = apply(Page::History, &empty, b"influx_url=http%3A%2F%2Fnew%3A8086").unwrap();
+        assert_eq!(got.settings.influx.url.as_str(), "http://new:8086");
+    }
+
+    #[test]
+    fn an_invalid_new_url_is_reported_as_invalid_not_as_a_token_problem() {
+        fail(Page::History, "influx_url=ftp%3A%2F%2Fx", Field::InfluxUrl, Problem::Invalid);
+        fail(Page::History, "influx_url=", Field::InfluxUrl, Problem::Required);
+    }
+
+    // --- the login form -----------------------------------------------------------------------
+
+    #[test]
+    fn the_login_form_asks_for_a_code_or_sends_one() {
+        assert_eq!(parse_login(b"request=1"), Ok(LoginForm::RequestCode));
+        assert_eq!(parse_login(b"code=123456"), Ok(LoginForm::Code(s("123456"))));
+        assert_eq!(parse_login(b"code=123+456"), Ok(LoginForm::Code(s("123 456"))));
+        assert_eq!(parse_login(b"code=123%20456&x=1"), Ok(LoginForm::Code(s("123 456"))));
+        assert_eq!(parse_login(b"code="), Ok(LoginForm::Code(s(""))));
+        // A code wins over a request.
+        assert_eq!(parse_login(b"request=1&code=1"), Ok(LoginForm::Code(s("1"))));
+        let bad = Err(FieldError { field: Field::Request, problem: Problem::Invalid });
+        for body in [&b""[..], b"request=0", b"request", b"other=1", b"&&"] {
+            assert_eq!(parse_login(body), bad, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_login_code_that_cannot_be_read_is_just_a_wrong_code() {
+        let empty = Ok(LoginForm::Code(s("")));
+        assert_eq!(parse_login(b"code=%zz"), empty);
+        assert_eq!(parse_login(b"code=12%0A3"), empty);
+        assert_eq!(parse_login(b"code=%FF"), empty);
+        let long = std::format!("code={}", "1".repeat(100));
+        assert_eq!(parse_login(long.as_bytes()), empty);
+        assert_eq!(parse_login(&[b'c', b'o', b'd', b'e', b'=', 0xFF]), empty);
     }
 
     // --- WiFi ----------------------------------------------------------------------------------
@@ -709,9 +897,8 @@ mod tests {
     #[test]
     fn influx_fields() {
         let h = Page::History;
-        let got =
-            run(h, "influx_url=http%3A%2F%2F10.0.0.2%3A8086%2F&influx_org=+org+&influx_bucket=air").unwrap();
-        assert_eq!(got.influx.url.as_str(), "http://10.0.0.2:8086/");
+        let got = run(h, "influx_url=http%3A%2F%2Fh%3A8087%2F&influx_org=+org+&influx_bucket=air").unwrap();
+        assert_eq!(got.influx.url.as_str(), "http://h:8087/");
         assert_eq!(got.influx.org.as_str(), "org");
         assert_eq!(got.influx.token.as_str(), "tok", "kept");
         fail(h, "influx_url=https%3A%2F%2Fh", Field::InfluxUrl, Problem::Invalid);

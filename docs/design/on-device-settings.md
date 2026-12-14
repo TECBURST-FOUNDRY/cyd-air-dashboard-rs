@@ -1,6 +1,7 @@
 # On-device settings
 
-Status: agreed 2026-10-18, being implemented on `feat/settings`.
+Status: implemented. The page has since got a login, see
+[settings-login.md](settings-login.md).
 
 ## Why
 
@@ -18,7 +19,8 @@ phone, in any country, without a toolchain.
 - Settings live on the device and are changed through a web page the device
   serves.
 - The page is **always reachable in the home network** at
-  `http://<device IP>/`. **No PIN, no password** in front of it.
+  `http://<device IP>/`. No password to remember; changing settings needs
+  a code shown on the display ([settings-login.md](settings-login.md)).
 - Without configured WiFi (or when the configured networks stay unreachable)
   the device opens its own hotspot for the first setup.
 
@@ -38,9 +40,8 @@ phone, in any country, without a toolchain.
 
 **Secrets are write-only:** WiFi passwords, the API key and the InfluxDB
 token are never sent back to the browser. The form shows "set" / "not set";
-an empty field keeps the stored value, a separate checkbox clears it. Anyone
-in the WiFi can change settings, but nobody can read the secrets through the
-page.
+an empty field keeps the stored value, a separate checkbox clears it.
+Nobody can read the secrets through the page.
 
 ### Defaults
 
@@ -77,7 +78,7 @@ language makes the network jobs fetch again.
 
 ### Web server
 
-- Plain HTTP/1.0 on port 80, one connection at a time, `Connection: close`.
+- Plain HTTP/1.0 on port 80, `Connection: close`.
 - Several pages instead of one long form: Overview (`/`, a summary of every
   area), WiFi (`/wifi`: list with remove buttons, add form), Weather, Display,
   Sensor & alarm, History. `POST` to a page's path saves only that page's

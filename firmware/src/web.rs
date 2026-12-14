@@ -3,19 +3,26 @@
 //! path redirects to the overview, which makes phones open it on their own
 //! in the setup hotspot (captive portal). The pages speak the browser's
 //! language.
+//!
+//! A request for any other `Host` than the device's own IP is redirected to
+//! it before anything else (`docs/design/settings-login.md`). Changing or
+//! even seeing settings needs a session: a `POST` from another site is refused first, then the session cookie is
+//! checked, and without one `GET` shows the login page and `POST` answers 403.
 
-use crate::{settings, wifi};
+use crate::{settings, state::AUTH, wifi};
 use core::fmt::Write as _;
 use cyd_core::{
-    form,
-    http::{self, HttpError},
+    auth::{CodeRequest, Login, Status},
+    form::{self, LoginForm},
+    http::{self, HttpError, SessionCookie},
     settings::{Field, FieldError, Problem},
-    web::{self, Notice, Page, PageInfo},
+    web::{self, LOGIN_PATH, LOGOUT_PATH, LoginView, Notice, Page, PageInfo},
 };
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex as AsyncMutex};
-use embassy_time::{Duration, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_io_async::Write;
+use esp_hal::rng::Rng;
 use heapless::String;
 use log::{info, warn};
 
@@ -101,7 +108,7 @@ async fn handle(
         }
     };
 
-    let mut head: String<256> = String::new();
+    let mut head: String<384> = String::new();
     let mut page = PAGE.lock().await;
     let page = &mut *page;
     page.clear();
@@ -110,6 +117,7 @@ async fn handle(
     let signal = wifi::SIGNAL.get();
     let path = req.path.split('?').next().unwrap_or("/");
     let saved = req.path.contains("?saved");
+    let now = Instant::now().as_millis();
     let mut info = PageInfo {
         version: env!("CARGO_PKG_VERSION"),
         address: &address,
@@ -117,41 +125,84 @@ async fn handle(
         signal: signal.as_ref().map(|(_, rssi)| *rssi),
         notice: saved.then_some(Notice::Saved),
     };
-    match (req.method, Page::from_path(path)) {
-        ("GET", Some(p)) => {
-            let current = settings::get();
-            let _ = web::write_page(page, p, lang, &current, &info);
-        }
-        ("POST", Some(p)) => {
-            let current = settings::get();
-            match form::apply(p, &current, req.body) {
-                Ok(applied) => match settings::save(applied.settings, applied.wifi_changed) {
-                    Ok(()) => {
-                        // Back to the page as a GET, so reloading does not post again.
-                        let mut location: String<48> = String::new();
-                        let _ = write!(location, "{}?saved", p.path());
-                        let _ = http::write_redirect(&mut head, &location);
-                    }
-                    Err(e) => {
-                        warn!("Settings: not saved: {e:?}");
-                        info.notice = Some(Notice::Error(FieldError {
-                            field: Field::Request,
-                            problem: Problem::Invalid,
-                        }));
-                        let _ = web::write_page(page, p, lang, &current, &info);
-                    }
-                },
-                Err(error) => {
-                    info!("Settings: rejected ({error:?})");
-                    info.notice = Some(Notice::Error(error));
-                    let _ = web::write_page(page, p, lang, &current, &info);
+
+    // Another name for the device (the hotspot answers every DNS query with
+    // its own address) or a rebinding page: to the real address, so no page
+    // is ever shown under a foreign origin.
+    if !http::host_allowed(req.host, &address) {
+        let _ = http::write_redirect(&mut head, &address);
+    } else if req.method == "POST" && !http::origin_allowed(req.origin, &address) {
+        warn!("Settings: POST from another origin refused");
+        forbidden(&mut head, page);
+    } else {
+        let session = req
+            .session
+            .is_some_and(|cookie| AUTH.update(|a| a.touch_session(cookie, now)));
+        let route = Page::from_path(path);
+        match (req.method, path) {
+            (_, LOGIN_PATH) if session => {
+                let _ = http::write_redirect(&mut head, "/");
+            }
+            ("GET", LOGIN_PATH) => {
+                let _ = web::write_login(page, lang, login_view(now), &info);
+            }
+            ("POST", LOGIN_PATH) => login(&mut head, page, req.body, lang, now, &info),
+            ("POST", LOGOUT_PATH) => {
+                if let Some(cookie) = req.session {
+                    AUTH.update(|a| a.logout(cookie, now));
+                }
+                let _ = http::write_redirect_with_cookie(
+                    &mut head,
+                    LOGIN_PATH,
+                    Some(SessionCookie::Clear),
+                );
+            }
+            (method, _) if route.is_some() && !session => {
+                // No session: GET asks to log in (status 200, so phones in the
+                // hotspot show it as the captive portal), POST is refused.
+                if method == "GET" {
+                    let _ = web::write_login(page, lang, login_view(now), &info);
+                } else {
+                    forbidden(&mut head, page);
                 }
             }
-        }
-        _ => {
-            // Unknown paths (and the probes phones send in the hotspot) land
-            // on the overview.
-            let _ = http::write_redirect(&mut head, &address);
+            ("GET", _) if route.is_some() => {
+                let p = route.unwrap_or(Page::Home);
+                let current = settings::get();
+                let _ = web::write_page(page, p, lang, &current, &info);
+            }
+            ("POST", _) if route.is_some() => {
+                let p = route.unwrap_or(Page::Home);
+                let current = settings::get();
+                match form::apply(p, &current, req.body) {
+                    Ok(applied) => match settings::save(applied.settings, applied.wifi_changed) {
+                        Ok(()) => {
+                            // Back to the page as a GET, so reloading does not post again.
+                            let mut location: String<48> = String::new();
+                            let _ = write!(location, "{}?saved", p.path());
+                            let _ = http::write_redirect(&mut head, &location);
+                        }
+                        Err(e) => {
+                            warn!("Settings: not saved: {e:?}");
+                            info.notice = Some(Notice::Error(FieldError {
+                                field: Field::Request,
+                                problem: Problem::Invalid,
+                            }));
+                            let _ = web::write_page(page, p, lang, &current, &info);
+                        }
+                    },
+                    Err(error) => {
+                        info!("Settings: rejected ({error:?})");
+                        info.notice = Some(Notice::Error(error));
+                        let _ = web::write_page(page, p, lang, &current, &info);
+                    }
+                }
+            }
+            _ => {
+                // Unknown paths (and the probes phones send in the hotspot) land
+                // on the overview, which asks to log in.
+                let _ = http::write_redirect(&mut head, &address);
+            }
         }
     }
     if head.is_empty() {
@@ -167,6 +218,64 @@ async fn handle(
         .map_err(|_| ServeError::Connection)?;
     socket.flush().await.map_err(|_| ServeError::Connection)?;
     Ok(())
+}
+
+/// A plain `403`.
+fn forbidden(head: &mut String<384>, page: &mut String<PAGE_MAX>) {
+    let _ = page.push_str("Forbidden");
+    let _ = http::write_response_header(head, 403, "text/plain; charset=utf-8", page.len());
+}
+
+/// What a browser without a session is told about the login.
+fn login_view(now: u64) -> LoginView {
+    match AUTH.get().status(now) {
+        Status::Idle => LoginView::Start,
+        Status::CodeShown => LoginView::CodeShown,
+        Status::Locked { minutes_left } => LoginView::Locked { minutes_left },
+    }
+}
+
+/// `POST /login`: a code is asked for or entered. The right one answers with
+/// the session cookie; everything else shows the login page again.
+fn login(
+    head: &mut String<384>,
+    page: &mut String<PAGE_MAX>,
+    body: &[u8],
+    lang: cyd_core::text::Lang,
+    now: u64,
+    info: &PageInfo<'_>,
+) {
+    // The hardware RNG is true random while the radio is on.
+    let rng = Rng::new();
+    let mut draw = || rng.random();
+    let view = match form::parse_login(body) {
+        Ok(LoginForm::RequestCode) => match AUTH.update(|a| a.request_code(now, &mut draw)) {
+            CodeRequest::Shown => {
+                info!("Login: code shown on the display");
+                LoginView::CodeShown
+            }
+            CodeRequest::Locked { minutes_left } => LoginView::Locked { minutes_left },
+        },
+        Ok(LoginForm::Code(code)) => match AUTH.update(|a| a.login(&code, now, &mut draw)) {
+            Login::Granted(token) => {
+                info!("Login: session started");
+                let hex = token.to_hex();
+                let _ = http::write_redirect_with_cookie(head, "/", Some(SessionCookie::Set(&hex)));
+                return;
+            }
+            Login::Wrong { attempts_left } => {
+                warn!("Login: wrong code, {attempts_left} tries left");
+                LoginView::Wrong { attempts_left }
+            }
+            Login::NoCode => LoginView::Expired,
+            Login::Locked { minutes_left } => {
+                warn!("Login: locked for {minutes_left} min");
+                LoginView::Locked { minutes_left }
+            }
+        },
+        Err(_) => login_view(now),
+    };
+    let _ = web::write_login(page, lang, view, info);
 }
 
 /// The page's own address, e.g. `http://192.168.4.1/`.

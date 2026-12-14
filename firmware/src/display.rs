@@ -3,22 +3,29 @@
 //! Tap: next screen (or wake the display). Hold for 2 s: backlight off/on.
 //! Sensors keep running while the backlight is off; only a tap or a hold
 //! switches it back on.
+//!
+//! While someone logs in to the settings, the login screen with its code (or,
+//! for 2 minutes after the lock started, the lock notice) is up and the
+//! backlight is on, whatever it was before; touch is ignored, also a press
+//! that began then and is still held afterwards, and afterwards the screen
+//! and the backlight are as they were.
 
 use crate::{
     clock, config,
     online::{INTERNET, WEATHER, WeatherState},
     settings,
-    state::{READINGS, SOUND, Sound},
+    state::{AUTH, READINGS, SOUND, Sound},
     wifi,
 };
 use core::fmt::Write as _;
-use cyd_core::air;
+use cyd_core::{air, auth::VisibleLogin};
 use cyd_drivers::{ili9341::Ili9341, xpt2046::Xpt2046};
 use cyd_ui::{
     input::{Gesture, TouchTracker},
     screens::Dashboard,
     view::{
-        Connection, DeviceInfo, Forecast, Screen, SetupInfo, SunEvent, View, Weather, WeatherReason,
+        Connection, DeviceInfo, Forecast, LoginCode, LoginScreen, Screen, SetupInfo, SunEvent,
+        View, Weather, WeatherReason,
     },
 };
 use embassy_time::{Instant, Timer};
@@ -48,6 +55,9 @@ use log::{info, warn};
 /// Panel write clock; reads need a much slower one (ILI9341 limit ~6.6 MHz).
 pub const SPI_WRITE: Rate = Rate::from_mhz(40);
 const SPI_READ: Rate = Rate::from_mhz(6);
+/// Lowest backlight (percent) while the login screen is up, by day and at
+/// night (the night level may be 0): the code has to be readable.
+const LOGIN_MIN_BRIGHTNESS: u8 = 20;
 
 /// The panel on SPI2.
 pub type Lcd = Ili9341<Spi<'static, Blocking>, Output<'static>, Output<'static>>;
@@ -73,6 +83,7 @@ pub async fn run(mut hw: Hardware) {
     let mut tracker = TouchTracker::new();
     let mut screen = Screen::Overview;
     let mut lit = true;
+    let mut was_logging_in = false;
     let mut next_frame = Instant::now();
     info!("Dashboard ready: tap for the next screen, hold 2 s to switch the display off");
 
@@ -80,7 +91,19 @@ pub async fn run(mut hw: Hardware) {
         let now = Instant::now();
         let pressed = matches!(hw.touch.read(), Ok(Some(_)));
         let mut redraw = false;
-        let gesture = tracker.update(pressed, now.as_millis());
+        let login = AUTH.get().visible_login(now.as_millis()).map(|v| match v {
+            VisibleLogin::Code { code, seconds_left } => {
+                LoginScreen::Code(LoginCode { code, seconds_left })
+            }
+            VisibleLogin::Locked { minutes_left } => LoginScreen::Locked { minutes_left },
+        });
+        // The code appears (or goes) at once, not with the next frame.
+        redraw |= login.is_some() != was_logging_in;
+        was_logging_in = login.is_some();
+        // A touch does not dismiss the login screen, and a press that began
+        // during it must not act afterwards: it must not change what is
+        // restored.
+        let gesture = tracker.update_unless(pressed, now.as_millis(), login.is_some());
         if let Some(g) = gesture {
             info!("Touch: {g:?}");
         }
@@ -113,17 +136,22 @@ pub async fn run(mut hw: Hardware) {
             settings::with(|s| (s.quiet_from, s.quiet_to, s.brightness, s.night_brightness));
         let hour = clock::local_now().map(|t| t.hour);
         let night = air::is_quiet_hour(hour, quiet_from, quiet_to);
-        let duty = match (lit, night) {
+        let duty = match (lit || login.is_some(), night) {
             (false, _) => 0,
             (true, true) => night_level,
             (true, false) => day,
+        };
+        let duty = if login.is_some() {
+            duty.max(LOGIN_MIN_BRIGHTNESS)
+        } else {
+            duty
         };
         let _ = hw.backlight.set_duty(duty);
 
         // Keep drawing while dark: only changed regions go out, and the
         // screen is current the moment the light comes back.
         if redraw || now >= next_frame {
-            if let Err(e) = dash.render(&mut hw.lcd, &view(screen)) {
+            if let Err(e) = dash.render(&mut hw.lcd, &view(screen, login)) {
                 warn!("display: {e:?}");
             }
             next_frame = now + config::FRAME_INTERVAL;
@@ -139,7 +167,7 @@ fn click() {
 }
 
 /// Builds what the screen shows from the shared state.
-fn view(screen: Screen) -> View {
+fn view(screen: Screen, login: Option<LoginScreen>) -> View {
     let r = READINGS.get();
     let link = wifi::LINK.get();
     let w = WEATHER.get();
@@ -158,6 +186,7 @@ fn view(screen: Screen) -> View {
         city: w.city,
         device: device(),
         setup: setup(),
+        login,
     }
 }
 
