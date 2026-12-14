@@ -3,12 +3,12 @@
 
 use crate::{
     clock, config, settings,
-    state::{READINGS, Readings, SOUND, Sound, WAKE},
+    state::{READINGS, Readings, SOUND, Sound},
 };
 use core::cell::RefCell;
 use cyd_core::{
     aht21::{self as aht21_frame, ClimateReading},
-    air::{self, AirLevel, AlarmInput, AlarmState, SensorState},
+    air::{self, AlarmInput, AlarmState, SensorState},
 };
 use cyd_drivers::{
     aht21::{self, Aht21},
@@ -72,7 +72,6 @@ pub async fn run(i2c: I2c<'static, Blocking>) {
             settings::alarm_config(),
         ) {
             SOUND.signal(Sound::Alarm);
-            WAKE.signal(());
         }
 
         READINGS.set(Readings {
@@ -83,7 +82,6 @@ pub async fn run(i2c: I2c<'static, Blocking>) {
                 tvoc,
                 warmup_minutes_left: warmup_minutes_left(state),
             },
-            alarm: usable && level >= AirLevel::Poor,
         });
         if let Some(c) = climate {
             info!("Room {:.1} °C {:.0} %", c.temperature, c.humidity);

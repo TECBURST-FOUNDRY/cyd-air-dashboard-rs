@@ -17,8 +17,6 @@ pub struct Readings {
     pub climate: Option<Climate>,
     /// Gas sensor.
     pub air: Air,
-    /// The air is stuffy or worse: the screen shows the red frame.
-    pub alarm: bool,
 }
 
 impl Readings {
@@ -31,7 +29,6 @@ impl Readings {
             tvoc: 0,
             warmup_minutes_left: 3,
         },
-        alarm: false,
     };
 }
 
@@ -74,6 +71,3 @@ pub enum Sound {
 
 /// Next sound to play (a newer request replaces one not yet played).
 pub static SOUND: Signal<CriticalSectionRawMutex, Sound> = Signal::new();
-
-/// An alarm went off: turn the backlight on so the warning is seen.
-pub static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();

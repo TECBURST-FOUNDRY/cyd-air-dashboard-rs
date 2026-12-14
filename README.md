@@ -57,7 +57,7 @@ The limits follow the ASHRAE/REHVA CO2 traffic light and the TVOC steps of the G
 
 Humidity is rated *too dry* below 30 %, *ideal* from 40 % to 60 %, and *too humid* above 65 %, where mould becomes a risk. Room temperature is *comfortable* from 20 °C to 24 °C.
 
-**When the air turns stuffy**, a red frame blinks around the screen and the buzzer beeps three times. It beeps again only after the air has clearly improved, at most every 5 minutes, and never between 22:00 and 07:00. Humidity above 65 % raises the same alarm.
+**When the air turns stuffy**, the rating and its colour change and the buzzer beeps three times. It beeps again only after the air has clearly improved, at most every 5 minutes, and never between 22:00 and 07:00. Humidity above 65 % raises the same alarm. The buzzer can be switched off on the settings page; the display never switches itself on.
 
 **After power-on** the gas sensor needs about 3 minutes to warm up; the screen counts down instead of showing numbers that would be wrong. A brand-new sensor learns its environment for about an hour.
 
@@ -141,7 +141,7 @@ If none of your networks can be reached for 5 minutes, for example after moving 
 | **Tap** | next screen (or wake the display) |
 | **Hold for 2 seconds** | display off / on; sensors, alarm and history keep running |
 
-The backlight dims to 20 % during the quiet hours, and an alarm switches the display back on.
+The backlight dims to 20 % during the quiet hours. Only a touch switches the display back on.
 
 Over the USB serial port (115200 baud), **`n`** shows the next screen and **`s`** sends a screenshot. `tools/screenshot.py` saves it as PNG (needs `pyserial`):
 
@@ -211,7 +211,7 @@ Host tests for the three portable crates:
 for c in core drivers ui; do (cd $c && cargo test); done
 ```
 
-See every screen without hardware. This renders all screens in both languages, plus the warm-up, offline and alarm states, into PNG files:
+See every screen without hardware. This renders all screens in both languages, plus the warm-up, offline and stuffy-air states, into PNG files:
 
 ```bash
 cd ui && cargo run --example preview -- /tmp/preview

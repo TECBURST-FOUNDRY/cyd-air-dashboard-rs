@@ -178,8 +178,6 @@ pub struct View {
     pub weather: Result<Weather, (WeatherReason, Option<(u8, u8)>)>,
     /// Place shown on the weather screen.
     pub city: String<32>,
-    /// Red frame: the air is stuffy or worse.
-    pub alarm: bool,
     /// Data of the device screen.
     pub device: DeviceInfo,
     /// While `Some`, the setup screen replaces whatever `screen` says.

@@ -72,7 +72,6 @@ fn view(lang: Lang, screen: Screen) -> View {
             forecast,
         }),
         city: s("Berlin"),
-        alarm: false,
         device: DeviceInfo {
             url: s("http://192.168.1.50/"),
             network: s("Home WiFi"),
@@ -197,14 +196,14 @@ fn missing_data_and_sensor_states_render() {
 }
 
 #[test]
-fn alarm_frame_blinks() {
+fn stuffy_air_does_not_blink() {
     let mut dash = Dashboard::new();
     let mut v = view(Lang::En, Screen::Air);
-    v.air.eco2 = 1600;
-    v.alarm = true;
+    v.air.eco2 = 1650;
+    v.air.tvoc = 700;
     dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
-    // Same data, but the frame toggles on every render while the alarm lasts.
+    // Same data again: nothing on screen may change, no frame, no blinking.
     let mut d = Counter { pixels: 0 };
     dash.render(&mut d, &v).unwrap();
-    assert!(d.pixels > 0);
+    assert_eq!(d.pixels, 0);
 }

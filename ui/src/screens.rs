@@ -34,7 +34,6 @@ use crate::{
 };
 
 const W: i32 = 320;
-const H: i32 = 240;
 const DOTS_Y: i32 = 233;
 
 /// Changing areas. Each has its own hash.
@@ -67,10 +66,9 @@ enum Region {
     DevNet,
     SetupQr,
     SetupSteps,
-    Frame,
 }
 
-const REGIONS: usize = Region::Frame as usize + 1;
+const REGIONS: usize = Region::SetupSteps as usize + 1;
 
 /// FNV-1a, enough to notice a change.
 #[derive(Clone, Copy)]
@@ -116,7 +114,6 @@ enum Shown {
 pub struct Dashboard {
     screen: Option<Shown>,
     hashes: [Option<u32>; REGIONS],
-    frame_on: bool,
 }
 
 impl Default for Dashboard {
@@ -129,7 +126,7 @@ impl Dashboard {
     /// Nothing drawn yet; the first [`Self::render`] draws everything.
     #[must_use]
     pub const fn new() -> Self {
-        Self { screen: None, hashes: [None; REGIONS], frame_on: false }
+        Self { screen: None, hashes: [None; REGIONS] }
     }
 
     /// Forgets what is on screen, e.g. after the backlight was off.
@@ -143,7 +140,6 @@ impl Dashboard {
         if self.screen != Some(shown) {
             d.clear(theme::BG)?;
             self.hashes = [None; REGIONS];
-            self.frame_on = false;
             self.screen = Some(shown);
             match shown {
                 Shown::Screen(Screen::Overview) => overview_chrome(d, view.lang)?,
@@ -165,7 +161,7 @@ impl Dashboard {
         if let Shown::Screen(screen) = shown {
             self.dots(d, screen)?;
         }
-        self.frame(d, view.alarm)
+        Ok(())
     }
 
     /// `true` (and the area cleared) when the region's content changed.
@@ -251,22 +247,6 @@ impl Dashboard {
                     .into_styled(PrimitiveStyle::with_stroke(theme::TEXT_DIM, 1))
                     .draw(d)?;
             }
-        }
-        Ok(())
-    }
-
-    /// Blinking red frame while the air is stuffy (toggles every render).
-    fn frame<D: DrawTarget<Color = Rgb565>>(&mut self, d: &mut D, alarm: bool) -> Result<(), D::Error> {
-        let on = alarm && !self.frame_on;
-        if on == self.frame_on && !alarm {
-            return Ok(());
-        }
-        self.frame_on = on;
-        let color = if on { theme::BAD } else { theme::BG };
-        for i in 0..3 {
-            Rectangle::new(Point::new(i, i), Size::new((W - 2 * i) as u32, (H - 2 * i) as u32))
-                .into_styled(PrimitiveStyle::with_stroke(color, 1))
-                .draw(d)?;
         }
         Ok(())
     }

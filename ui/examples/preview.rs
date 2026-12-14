@@ -52,7 +52,6 @@ fn sample(lang: Lang, screen: Screen) -> View {
             forecast,
         }),
         city: s("Berlin"),
-        alarm: false,
         device: DeviceInfo {
             url: s("http://192.168.1.50/"),
             network: s("Home WiFi"),
@@ -87,7 +86,7 @@ fn main() {
         setup.setup = Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") });
         save(&setup, &format!("{dir}/setup-{tag}.png"));
     }
-    // Edge cases: warming up and offline, stuffy air with alarm frame
+    // Edge cases: warming up and offline, stuffy air
     let mut warm = sample(Lang::En, Screen::Overview);
     warm.air = Air { state: SensorState::WarmUp, eco2: 0, tvoc: 0, warmup_minutes_left: 2 };
     warm.connection = Connection::Offline;
@@ -96,7 +95,6 @@ fn main() {
     let mut stuffy = sample(Lang::En, Screen::Air);
     stuffy.air.eco2 = 1650;
     stuffy.air.tvoc = 700;
-    stuffy.alarm = true;
     save(&stuffy, &format!("{dir}/air-stuffy.png"));
     let mut offline = sample(Lang::En, Screen::Device);
     offline.connection = Connection::Offline;

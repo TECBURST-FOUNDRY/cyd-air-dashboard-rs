@@ -1,13 +1,14 @@
 //! Display, touch, backlight and the serial screenshot.
 //!
 //! Tap: next screen (or wake the display). Hold for 2 s: backlight off/on.
-//! Sensors keep running while the backlight is off.
+//! Sensors keep running while the backlight is off; only a tap or a hold
+//! switches it back on.
 
 use crate::{
     clock, config,
     online::{INTERNET, WEATHER, WeatherState},
     settings,
-    state::{READINGS, SOUND, Sound, WAKE},
+    state::{READINGS, SOUND, Sound},
     wifi,
 };
 use core::fmt::Write as _;
@@ -99,10 +100,6 @@ pub async fn run(mut hw: Hardware) {
             }
             None => {}
         }
-        if WAKE.signaled() {
-            WAKE.reset();
-            lit = true;
-        }
         match serial_command(&mut hw.uart) {
             Some(b's') => send_screenshot(&mut hw.lcd, &mut hw.uart),
             Some(b'n') => {
@@ -159,7 +156,6 @@ fn view(screen: Screen) -> View {
         air: r.air,
         weather: weather(&w, link),
         city: w.city,
-        alarm: r.alarm,
         device: device(),
         setup: setup(),
     }
