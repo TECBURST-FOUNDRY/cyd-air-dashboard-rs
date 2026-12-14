@@ -146,7 +146,7 @@ pub struct DeviceInfo {
     pub network: String<32>,
     /// Signal strength in dBm, if connected.
     pub rssi: Option<i8>,
-    /// Firmware version, e.g. `0.3.0`.
+    /// Firmware version, e.g. `0.1.0`.
     pub version: &'static str,
 }
 

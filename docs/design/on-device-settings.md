@@ -5,8 +5,8 @@ Status: implemented. The page has since got a login, see
 
 ## Why
 
-Until now every setting was compiled in: WiFi and keys from
-`firmware/secrets.toml`, everything else as constants in
+Until now every setting was compiled in: WiFi and keys from a
+build-time secrets file, everything else as constants in
 `firmware/src/config.rs`. Changing a WiFi password meant installing the Rust
 toolchain, rebuilding and reflashing, and a prebuilt firmware image could
 never be shared because it carried someone's credentials.
@@ -45,8 +45,8 @@ Nobody can read the secrets through the page.
 
 ### Defaults
 
-`firmware/config.toml` (git-ignored, template `config.example.toml`,
-replaces `secrets.toml`) is optional and holds the defaults for a fresh
+`firmware/config.toml` (git-ignored, template `config.example.toml`)
+is optional and holds the defaults for a fresh
 device, at build time. Without it the defaults are: no WiFi, English,
 Central European time, automatic location, offset −9.8 °C, brightness
 70/20 %, quiet hours 22–07, buzzer and click on, no InfluxDB.

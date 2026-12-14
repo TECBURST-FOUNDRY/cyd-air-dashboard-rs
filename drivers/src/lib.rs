@@ -9,6 +9,7 @@
 //! - [`ens160`]: metal-oxide gas sensor (TVOC, estimated CO₂)
 //! - [`aht21`]: temperature/humidity sensor with bounded waits
 #![no_std]
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod aht21;

@@ -20,7 +20,8 @@ pub const STATUS_CALIBRATED: u8 = 0x08;
 
 /// Typical conversion time from the datasheet.
 pub const MEASURE_MS: u32 = 80;
-/// Extra polls of 10 ms each before giving up.
+/// Retries after the first read, 10 ms apart: the frame is read at most
+/// `MAX_POLLS + 1` times before giving up.
 pub const MAX_POLLS: u32 = 12;
 
 /// AHT21 errors.
@@ -90,7 +91,7 @@ impl<I2C: I2c> Aht21<I2C> {
     }
 
     /// Triggers a measurement and returns the raw 7-byte frame, waiting at
-    /// most [`MEASURE_MS`] + [`MAX_POLLS`] × 10 ms.
+    /// most [`MEASURE_MS`] + ([`MAX_POLLS`] + 1) × 10 ms.
     pub fn measure_raw(&mut self, delay: &mut impl DelayNs) -> Result<[u8; 7], Error<I2C::Error>> {
         self.trigger()?;
         delay.delay_ms(MEASURE_MS);

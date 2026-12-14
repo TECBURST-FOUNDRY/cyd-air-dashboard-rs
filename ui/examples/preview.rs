@@ -56,7 +56,7 @@ fn sample(lang: Lang, screen: Screen) -> View {
             url: s("http://192.168.1.50/"),
             network: s("Home WiFi"),
             rssi: Some(-55),
-            version: "0.3.0",
+            version: "0.1.0",
         },
         setup: None,
         login: None,
@@ -78,7 +78,11 @@ fn save(view: &View, path: &str) {
 }
 
 fn main() {
-    let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
+    let Some(dir) = std::env::args().nth(1) else {
+        eprintln!("usage: cargo run --example preview -- <output dir>");
+        std::process::exit(2);
+    };
+    std::fs::create_dir_all(&dir).expect("cannot create the output directory");
     for lang in [Lang::En, Lang::De] {
         let tag = if lang == Lang::De { "de" } else { "en" };
         for (screen, name) in [
@@ -111,7 +115,7 @@ fn main() {
     save(&stuffy, &format!("{dir}/air-stuffy.png"));
     let mut offline = sample(Lang::En, Screen::Device);
     offline.connection = Connection::Offline;
-    offline.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.3.0" };
+    offline.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.1.0" };
     save(&offline, &format!("{dir}/device-offline.png"));
     let mut weak = sample(Lang::De, Screen::Device);
     weak.device.rssi = Some(-78);
@@ -120,5 +124,4 @@ fn main() {
     let mut login_setup = setup_sample();
     login_setup.login = Some(LoginScreen::Code(LoginCode { code: 987_654, seconds_left: 7 }));
     save(&login_setup, &format!("{dir}/login-over-setup.png"));
-    let _ = Rgb565::BLACK;
 }

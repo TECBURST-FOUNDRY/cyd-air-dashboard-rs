@@ -7,8 +7,8 @@
 
 use embedded_hal::spi::SpiDevice;
 
-/// Conversion commands (differential mode, power-down between conversions
-/// kept off so the pen interrupt stays armed).
+/// Conversion commands: differential mode, PD1:PD0 = 00, so the controller
+/// powers down between conversions and the pen interrupt stays armed.
 mod cmd {
     pub const X: u8 = 0xD0;
     pub const Y: u8 = 0x90;

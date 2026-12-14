@@ -4,20 +4,20 @@
 
 **Indoor air quality, room climate and weather on a $15 touch screen, written in async embedded Rust.**
 
-[![CI](https://github.com/TECBURST/cyd-air-dashboard-rs/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/TECBURST/cyd-air-dashboard-rs/actions/workflows/ci.yml)
+[![CI](https://github.com/TECBURST-FOUNDRY/cyd-air-dashboard-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TECBURST-FOUNDRY/cyd-air-dashboard-rs/actions/workflows/ci.yml)
 ![no_std](https://img.shields.io/badge/no__std-✓-informational)
 ![Embassy](https://img.shields.io/badge/async-Embassy-blueviolet)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 <img src="docs/images/overview.png" width="300" alt="Overview screen"> <img src="docs/images/air.png" width="300" alt="Air quality screen"> <img src="docs/images/weather.png" width="300" alt="Weather screen">
 
-*Screenshots read back from the panel over USB with `tools/screenshot.py`.*
+*Rendered by `ui/examples/preview.rs` with the same drawing code the firmware uses.*
 
 </div>
 
 The dashboard runs on the ESP32 "Cheap Yellow Display" (ESP32-2432S028R) with an ENS160 + AHT21 sensor board. It tells you in plain words whether the air in the room is fresh or stuffy, and when to open a window. It also shows the room temperature and humidity, the weather outside and the forecast for the next hours. The history can go to InfluxDB for Grafana.
 
-It is a rewrite of a C++/Arduino firmware in Rust: `no_std`, no RTOS, async tasks on [Embassy](https://embassy.dev), and every decision the device makes is unit-tested on the host.
+It is a rewrite of a C++/Arduino firmware in Rust: `no_std`, async tasks on [Embassy](https://embassy.dev) (`esp-rtos` supplies only the scheduler the WiFi radio needs), and every decision the device makes is unit-tested on the host.
 
 ## Contents
 
@@ -154,7 +154,7 @@ If none of your networks can be reached for 5 minutes, for example after moving 
 
 The backlight dims to 20 % during the quiet hours. Only a touch switches the display back on. The one exception is the login screen, the code or the lock notice: it lights the display for its 2 minutes (at least 20 %, by day and at night) and then restores the previous state; a press that began during it does nothing afterwards. Alarms never switch the display on.
 
-Over the USB serial port (115200 baud), **`n`** shows the next screen and **`s`** sends a screenshot. `tools/screenshot.py` saves it as PNG (needs `pyserial`):
+Over the USB serial port (115200 baud), **`n`** shows the next screen and **`s`** sends a screenshot. `tools/screenshot.py` saves it as PNG (needs `pyserial`). Any `s` byte on that port starts the transfer, which takes about 13 s and stops every task meanwhile (display, sensors, WiFi); the port is a debugging aid, not an interface for a deployed device:
 
 ```bash
 python3 tools/screenshot.py overview.png air.png weather.png
@@ -185,7 +185,7 @@ The settings can be changed by **someone who is at the display**: nothing else i
 
 - **Who can change settings.** Only a browser that entered the code from the display. The code never goes over the network, and it is shown only while someone is logging in. Six wrong codes lock login for 10 minutes (restarting the device ends the lock, but needs physical access); the display shows a lock notice for the first 2 minutes of it. Codes and tokens come from the hardware random number generator and are compared in constant time. A `POST` from another web site (any `Origin` that is not the device's own address) is refused before anything else, and the session cookie is `HttpOnly; SameSite=Strict`. A request for any other `Host` than the device's own IP is redirected to it first: in the setup hotspot every name resolves to the device, and no page may be shown under a foreign name.
 - **Someone on the WiFi can annoy, not get in.** Anyone in the same network can keep the login locked (one request for a code, then 6 wrong guesses, every 10 minutes), so the owner has to restart the device to log in. They can also light up the display for 2 minutes at a time by requesting codes. Sessions that are already open are not affected by the lock.
-- **Plain HTTP.** The pages are not encrypted. Anyone who can read your WiFi traffic can see the session cookie and take over the session, and can read the OpenWeatherMap key and the InfluxDB token when the device sends them: the weather request carries the key in its URL and the history push carries the token in a header, both over plain HTTP. Use a WiFi network you trust, and a long WPA2/WPA3 passphrase.
+- **Plain HTTP.** The pages are not encrypted. Anyone who can read your WiFi traffic can see the session cookie and take over the session, and can read the OpenWeatherMap key and the InfluxDB token when the device sends them: the weather request carries the key in its URL and the history push carries the token in a header, both over plain HTTP. The location lookup (ip-api.com, from your public IP address) is plain HTTP too. Use a WiFi network you trust, and a long WPA2/WPA3 passphrase.
 - **The open setup hotspot.** `CYD-Air-XXXX` has no password, so anyone nearby can join it while it is open (no WiFi configured, or none reachable for 5 minutes) and can see the pages and the session cookie. They still cannot log in without reading the display. Whoever reads the display can, so do not leave a device in setup mode where strangers can see it. The WiFi passwords you type there cross the open hotspot unencrypted.
 - **At rest.** The settings, including secrets, sit unencrypted in flash (see [Configuration](#configuration)); someone holding the device can read them.
 - **Not covered.** HTTPS, and logins that survive a restart.
@@ -210,7 +210,7 @@ flowchart LR
 
 | Crate | Role | Tests |
 |---|---|---|
-| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 228 unit tests + doc test |
+| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 229 unit tests + doc test |
 | [`drivers`](drivers) | Device drivers on `embedded-hal` 1.0 traits, with bounded waits instead of endless busy loops. | bus traffic checked with `embedded-hal-mock` |
 | [`ui`](ui) | Draws a plain `View` struct onto any `embedded-graphics` target: the panel on the device, an image on the host. | render tests and PNG previews |
 | [`firmware`](firmware) | The glue: one Embassy task per device, sharing small values. | built in CI for `xtensa-esp32-none-elf` |

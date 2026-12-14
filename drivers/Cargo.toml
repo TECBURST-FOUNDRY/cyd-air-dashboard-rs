@@ -3,6 +3,7 @@ name         = "cyd-drivers"
 version      = "0.1.0"
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/TECBURST-FOUNDRY/cyd-air-dashboard-rs"
 description  = "no_std drivers for the ESP32 Cheap Yellow Display: ILI9341 with read-back, XPT2046, ENS160, AHT21"
 rust-version = "1.95"
 

@@ -75,13 +75,6 @@ fn linker_be_nice() {
 
         match kind.as_str() {
             "undefined-symbol" => match what.as_str() {
-                what if what.starts_with("_defmt_") => {
-                    eprintln!();
-                    eprintln!(
-                        "💡 `defmt` not found - make sure `defmt.x` is added as a linker script and you have included `use defmt_rtt as _;`"
-                    );
-                    eprintln!();
-                }
                 "_stack_start" => {
                     eprintln!();
                     eprintln!("💡 Is the linker script `linkall.x` missing?");
@@ -91,13 +84,6 @@ fn linker_be_nice() {
                     eprintln!();
                     eprintln!(
                         "💡 `esp-radio` has no scheduler enabled. Make sure you have initialized `esp-rtos` or provided an external scheduler."
-                    );
-                    eprintln!();
-                }
-                "embedded_test_linker_file_not_added_to_rustflags" => {
-                    eprintln!();
-                    eprintln!(
-                        "💡 `embedded-test` not found - make sure `embedded-test.x` is added as a linker script for tests"
                     );
                     eprintln!();
                 }
@@ -134,7 +120,8 @@ fn linker_be_nice() {
 
 /// Turns the optional `config.toml` into `$OUT_DIR/defaults.rs`: the
 /// settings a freshly flashed device starts with. Values are checked here;
-/// error messages name the key, never the value (it may be a secret).
+/// error messages name the key (or line and column), never the value (it may
+/// be a secret).
 mod defaults {
     use std::{env, fmt::Write, fs, path::Path};
 
@@ -144,7 +131,20 @@ mod defaults {
         println!("cargo:rerun-if-changed={FILE}");
         let doc: toml::Table = if Path::new(FILE).exists() {
             let text = fs::read_to_string(FILE).unwrap_or_else(|e| panic!("{FILE}: {e}"));
-            text.parse().unwrap_or_else(|e| panic!("{FILE}: {e}"))
+            text.parse().unwrap_or_else(|e: toml::de::Error| {
+                // Never print the error itself: it quotes the offending line,
+                // which can be a `password = ...` line.
+                match e.span() {
+                    Some(span) => {
+                        let before = &text[..span.start.min(text.len())];
+                        let line = before.matches('\n').count() + 1;
+                        let column =
+                            before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+                        panic!("{FILE}: not valid TOML at line {line}, column {column}")
+                    }
+                    None => panic!("{FILE}: not valid TOML"),
+                }
+            })
         } else {
             println!(
                 "cargo:warning=firmware/{FILE} missing: the device starts unconfigured and opens its setup hotspot"

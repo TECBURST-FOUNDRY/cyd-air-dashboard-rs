@@ -76,7 +76,7 @@ fn view(lang: Lang, screen: Screen) -> View {
             url: s("http://192.168.1.50/"),
             network: s("Home WiFi"),
             rssi: Some(-55),
-            version: "0.3.0",
+            version: "0.1.0",
         },
         setup: None,
         login: None,
@@ -136,7 +136,7 @@ fn device_screen_without_an_address_renders_and_recovers() {
     let mut dash = Dashboard::new();
     let mut v = view(Lang::En, Screen::Device);
     dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
-    v.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.3.0" };
+    v.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.1.0" };
     let mut d = Counter { pixels: 0 };
     dash.render(&mut d, &v).unwrap();
     assert!(d.pixels > 0);

@@ -230,7 +230,7 @@ impl Dashboard {
         let (info, info_color, dot) = match view.connection {
             Connection::Online => (
                 view.clock
-                    .map_or_else(|| fixed(""), |t| format::date(t.weekday, t.day, t.month - 1, view.lang)),
+                    .map_or_else(|| fixed(""), |t| format::date(t.weekday, t.day, t.month0(), view.lang)),
                 theme::TEXT_DIM,
                 theme::GOOD,
             ),

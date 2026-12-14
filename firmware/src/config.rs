@@ -42,5 +42,5 @@ pub const WEATHER_RETRY: Duration = Duration::from_secs(30);
 /// Older weather is not shown as current any more.
 pub const WEATHER_STALE: Duration = Duration::from_secs(30 * 60);
 
-/// History push to InfluxDB (if configured in secrets.toml).
+/// History push to InfluxDB (if configured on the settings page or in config.toml).
 pub const INFLUX_INTERVAL: Duration = Duration::from_secs(30);

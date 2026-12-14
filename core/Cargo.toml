@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 description = "Hardware-independent, no_std logic of the CYD air quality dashboard"
-repository = "https://github.com/TECBURST/cyd-air-dashboard-rs"
+repository = "https://github.com/TECBURST-FOUNDRY/cyd-air-dashboard-rs"
 readme = false
 publish = false
 

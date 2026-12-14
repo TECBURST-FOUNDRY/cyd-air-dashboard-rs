@@ -203,7 +203,14 @@ where
         self.command(cmd::CASET, &window_bytes(x0, x1))?;
         self.command(cmd::PASET, &window_bytes(y0, y1))?;
 
-        self.cs.set_low().map_err(Error::Pin)?;
+        self.select()?;
+        let read = self.read_pixels(&mut out[..count]);
+        self.deselect(read)?;
+        Ok(count)
+    }
+
+    /// Reads the pixels of the window set before, with CS already low.
+    fn read_pixels(&mut self, out: &mut [Rgb565]) -> Result<(), SPI, CS> {
         self.dc.set_low().map_err(Error::Pin)?;
         self.spi.write(&[cmd::RAMRD]).map_err(Error::Spi)?;
         self.spi.flush().map_err(Error::Spi)?;
@@ -212,13 +219,23 @@ where
         let mut dummy = [0u8; 1];
         self.spi.read(&mut dummy).map_err(Error::Spi)?;
         let mut rgb = [0u8; 3];
-        for px in out.iter_mut().take(count) {
+        for px in out.iter_mut() {
             self.spi.read(&mut rgb).map_err(Error::Spi)?;
             *px = rgb666_to_rgb565(rgb);
         }
-        self.spi.flush().map_err(Error::Spi)?;
-        self.cs.set_high().map_err(Error::Pin)?;
-        Ok(count)
+        self.spi.flush().map_err(Error::Spi)
+    }
+
+    /// Pulls chip select low.
+    fn select(&mut self) -> Result<(), SPI, CS> {
+        self.cs.set_low().map_err(Error::Pin)
+    }
+
+    /// Releases chip select after a transfer, also when it failed: the
+    /// transfer's error wins over a pin error.
+    fn deselect(&mut self, transfer: Result<(), SPI, CS>) -> Result<(), SPI, CS> {
+        let released = self.cs.set_high().map_err(Error::Pin);
+        transfer.and(released)
     }
 
     fn clip(&self, area: &Rectangle) -> Option<(u16, u16, u16, u16)> {
@@ -252,7 +269,12 @@ where
 
     /// Sends pixels after RAMWR, chunked into fixed-size SPI writes.
     fn stream(&mut self, colors: impl IntoIterator<Item = Rgb565>) -> Result<(), SPI, CS> {
-        self.cs.set_low().map_err(Error::Pin)?;
+        self.select()?;
+        let sent = self.send_pixels(colors);
+        self.deselect(sent)
+    }
+
+    fn send_pixels(&mut self, colors: impl IntoIterator<Item = Rgb565>) -> Result<(), SPI, CS> {
         self.dc.set_high().map_err(Error::Pin)?;
         let mut buf = [0u8; CHUNK];
         let mut len = 0;
@@ -269,12 +291,16 @@ where
         if len > 0 {
             self.spi.write(&buf[..len]).map_err(Error::Spi)?;
         }
-        self.spi.flush().map_err(Error::Spi)?;
-        self.cs.set_high().map_err(Error::Pin)
+        self.spi.flush().map_err(Error::Spi)
     }
 
     fn command(&mut self, command: u8, data: &[u8]) -> Result<(), SPI, CS> {
-        self.cs.set_low().map_err(Error::Pin)?;
+        self.select()?;
+        let sent = self.send_command(command, data);
+        self.deselect(sent)
+    }
+
+    fn send_command(&mut self, command: u8, data: &[u8]) -> Result<(), SPI, CS> {
         self.dc.set_low().map_err(Error::Pin)?;
         self.spi.write(&[command]).map_err(Error::Spi)?;
         self.spi.flush().map_err(Error::Spi)?;
@@ -283,7 +309,7 @@ where
             self.spi.write(data).map_err(Error::Spi)?;
             self.spi.flush().map_err(Error::Spi)?;
         }
-        self.cs.set_high().map_err(Error::Pin)
+        Ok(())
     }
 }
 
@@ -448,6 +474,53 @@ mod tests {
         lcd.fill_solid(&Rectangle::new(Point::new(10, 20), Size::new(2, 1)), color)
             .unwrap();
         spi.done();
+        cs.done();
+        dc.done();
+    }
+
+    /// A bus on which every write fails.
+    struct DeadSpi;
+
+    impl embedded_hal::spi::ErrorType for DeadSpi {
+        type Error = embedded_hal::spi::ErrorKind;
+    }
+
+    impl SpiBus for DeadSpi {
+        fn read(&mut self, _: &mut [u8]) -> core::result::Result<(), Self::Error> {
+            Err(embedded_hal::spi::ErrorKind::Other)
+        }
+        fn write(&mut self, _: &[u8]) -> core::result::Result<(), Self::Error> {
+            Err(embedded_hal::spi::ErrorKind::Other)
+        }
+        fn transfer(&mut self, _: &mut [u8], _: &[u8]) -> core::result::Result<(), Self::Error> {
+            Err(embedded_hal::spi::ErrorKind::Other)
+        }
+        fn transfer_in_place(&mut self, _: &mut [u8]) -> core::result::Result<(), Self::Error> {
+            Err(embedded_hal::spi::ErrorKind::Other)
+        }
+        fn flush(&mut self) -> core::result::Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn chip_select_is_released_after_an_spi_error() {
+        // A command, a pixel stream and a read-back each fail on the first write.
+        let cs_t = [PinTx::set(State::Low), PinTx::set(State::High)];
+        let dc_t = [PinTx::set(State::Low)];
+        let mut cs = PinMock::new(&cs_t);
+        let mut dc = PinMock::new(&dc_t);
+        let mut lcd = Ili9341::new(DeadSpi, cs.clone(), dc.clone(), Config::cyd_landscape());
+        assert!(matches!(lcd.command(cmd::SWRESET, &[]), Err(Error::Spi(_))));
+        cs.done();
+        dc.done();
+
+        let cs_t = [PinTx::set(State::Low), PinTx::set(State::High)];
+        let dc_t = [PinTx::set(State::High)];
+        let mut cs = PinMock::new(&cs_t);
+        let mut dc = PinMock::new(&dc_t);
+        let mut lcd = Ili9341::new(DeadSpi, cs.clone(), dc.clone(), Config::cyd_landscape());
+        assert!(matches!(lcd.stream([Rgb565::WHITE]), Err(Error::Spi(_))));
         cs.done();
         dc.done();
     }

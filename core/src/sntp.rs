@@ -10,9 +10,15 @@ pub const PORT: u16 = 123;
 
 /// Seconds from 1900-01-01 (NTP era 0) to 1970-01-01.
 const NTP_TO_UNIX: i64 = 2_208_988_800;
-/// NTP seconds below this belong to era 1 (from 2036-02-07 on): the
-/// dashboard was written in 2026, earlier times cannot occur.
-const ERA_PIVOT: u32 = 3_900_000_000;
+/// NTP seconds of 2020-01-01: the dashboard was written in 2026, so earlier
+/// times cannot occur. From here to the end of era 0 (2036-02-07) the
+/// timestamp is taken as era 0.
+const ERA_PIVOT: u32 = 3_786_825_600;
+/// Timestamps below [`ERA_PIVOT`] are era 1 (from 2036-02-07 on), but only up
+/// to about 2067. Anything between this and the pivot would be a time before
+/// 2020 (a server that has lost its clock, or a corrupt reply), which would
+/// otherwise show up as a year in the 2070s to 2150s.
+const ERA_1_END: u32 = 1_000_000_000;
 
 /// Why a reply was not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +31,8 @@ pub enum SntpError {
     Refused,
     /// The transmit timestamp is zero.
     NoTime,
+    /// The time lies before 2020 or far in the future.
+    Implausible,
 }
 
 /// A client request (version 4, mode 3), all other fields zero.
@@ -56,7 +64,13 @@ pub fn parse_reply(reply: &[u8]) -> Result<i64, SntpError> {
     if secs == 0 {
         return Err(SntpError::NoTime);
     }
-    let era = if secs < ERA_PIVOT { 1_i64 << 32 } else { 0 };
+    let era = if secs >= ERA_PIVOT {
+        0
+    } else if secs < ERA_1_END {
+        1_i64 << 32
+    } else {
+        return Err(SntpError::Implausible);
+    };
     Ok(i64::from(secs) + era - NTP_TO_UNIX)
 }
 
@@ -92,6 +106,18 @@ mod tests {
         let unix = 2_208_988_800_i64;
         let ntp = ((unix + NTP_TO_UNIX) & 0xFFFF_FFFF) as u32;
         assert_eq!(parse_reply(&reply(0x24, 1, ntp)), Ok(unix));
+    }
+
+    #[test]
+    fn times_before_2020_are_rejected_instead_of_landing_in_2100() {
+        // 1970-01-01, 2000-01-01 and 2019-12-31 23:59:59 UTC
+        for unix in [0_i64, 946_684_800, 1_577_836_799] {
+            let ntp = (unix + NTP_TO_UNIX) as u32;
+            assert_eq!(parse_reply(&reply(0x24, 2, ntp)), Err(SntpError::Implausible), "{unix}");
+        }
+        // 2020-01-01 is the first accepted second.
+        let ntp = (1_577_836_800_i64 + NTP_TO_UNIX) as u32;
+        assert_eq!(parse_reply(&reply(0x24, 2, ntp)), Ok(1_577_836_800));
     }
 
     #[test]

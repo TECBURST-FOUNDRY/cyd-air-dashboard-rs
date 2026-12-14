@@ -302,6 +302,10 @@ fn serial_command(uart: &mut Uart<'static, Blocking>) -> Option<u8> {
 /// Streams the frame memory as `SCREENSHOT <w> <h>\n` followed by RGB565
 /// big-endian pixels row by row, then `\nSCREENSHOT END\n`
 /// (read by `tools/screenshot.py`).
+///
+/// Blocks the whole task, and with it the others on this core, for about
+/// 13 s (reading the panel back and the UART at 115200 baud); any `s` byte
+/// on UART0 starts it.
 fn send_screenshot(lcd: &mut Lcd, uart: &mut Uart<'static, Blocking>) {
     let spi = |f| SpiConfig::default().with_frequency(f).with_mode(Mode::_0);
     let _ = lcd.bus_mut().apply_config(&spi(SPI_READ));
