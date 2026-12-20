@@ -100,14 +100,17 @@ language makes the network jobs fetch again.
 - Opened when no network is configured, or when the configured networks
   were unreachable for 1 minute (then station and access point run
   together and the station keeps retrying; the hotspot closes once the
-  station is connected). The backoff wait never sleeps past that deadline.
+  station is connected; the wait restarts then, `core::hotspot::Fallback`).
+  The backoff wait never sleeps past that deadline.
 - First start (no network saved): the display shows a setup screen with the
   hotspot name, address, and a QR code that joins the hotspot. Fallback
   (a network is saved): the normal screens stay and the Device screen shows
   the hotspot name, `http://192.168.4.1/` and the join QR code.
 - The WiFi page lists the networks in range (`core::nearby`: no hidden or
-  control-character names, one entry per name, strongest first, at most 6
-  so the worst case page fits the 12 KiB page buffer). The `connection`
+  control-character names, one entry per name, strongest first, at most 6).
+  The page is written with `web::write_page_fitting`: if it does not fit
+  the 12 KiB page buffer (19 saved names made of `"` leave room for one row),
+  it is written again with fewer rows, never served cut off. The `connection`
   task owns the radio and scans on request (`SCAN_REQUEST`) at every wait,
   never while connecting; with no network saved it runs access point and an
   unnamed station, because ESP-IDF cannot scan in access-point-only mode.

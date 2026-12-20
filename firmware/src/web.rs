@@ -144,7 +144,9 @@ async fn handle(
             list: scan.as_ref().map_or(&[], |s| s.list.as_slice()),
             age_secs: scan
                 .as_ref()
-                .map(|s| u32::try_from(s.taken.elapsed().as_secs()).unwrap_or(u32::MAX)),
+                .and_then(|s| s.taken)
+                .map(|taken| u32::try_from(taken.elapsed().as_secs()).unwrap_or(u32::MAX)),
+            failed: scan.as_ref().is_some_and(|s| s.failed),
         }),
     };
 
@@ -191,7 +193,7 @@ async fn handle(
             ("GET", _) if route.is_some() => {
                 let p = route.unwrap_or(Page::Home);
                 let current = settings::get();
-                let _ = web::write_page(page, p, lang, &current, &info);
+                settings_page(&mut head, page, p, lang, &current, &info);
             }
             ("POST", _) if route.is_some() => {
                 let p = route.unwrap_or(Page::Home);
@@ -214,13 +216,13 @@ async fn handle(
                                 field: Field::Request,
                                 problem: Problem::Invalid,
                             }));
-                            let _ = web::write_page(page, p, lang, &current, &info);
+                            settings_page(&mut head, page, p, lang, &current, &info);
                         }
                     },
                     Err(error) => {
                         info!("Settings: rejected ({error:?})");
                         info.notice = Some(Notice::Error(error));
-                        let _ = web::write_page(page, p, lang, &current, &info);
+                        settings_page(&mut head, page, p, lang, &current, &info);
                     }
                 }
             }
@@ -263,7 +265,7 @@ fn scan_wanted(req: &http::Request<'_>, address: &str, path: &str, now: u64) -> 
     match req.method {
         "GET" => wifi::SCAN
             .get()
-            .is_none_or(|s| s.taken.elapsed() > SCAN_STALE),
+            .is_none_or(|s| s.failed || s.taken.is_none_or(|t| t.elapsed() > SCAN_STALE)),
         "POST" => form::apply(Page::Wifi, &settings::get(), req.body).is_ok_and(|a| a.scan),
         _ => false,
     }
@@ -280,6 +282,24 @@ async fn search_again() {
         }
     })
     .await;
+}
+
+/// Writes a settings page that fits the buffer: with fewer networks nearby if
+/// need be (see [`web::write_page_fitting`]), never cut off. If even the page
+/// without that list does not fit, a `500` says so.
+fn settings_page(
+    head: &mut String<384>,
+    page: &mut String<PAGE_MAX>,
+    p: Page,
+    lang: cyd_core::text::Lang,
+    s: &cyd_core::settings::Settings,
+    info: &PageInfo<'_>,
+) {
+    if web::write_page_fitting(page, p, lang, s, info).is_err() {
+        warn!("Settings: the {p:?} page does not fit the buffer");
+        let _ = page.push_str("Page too large");
+        let _ = http::write_response_header(head, 500, "text/plain; charset=utf-8", page.len());
+    }
 }
 
 /// A plain `403`.

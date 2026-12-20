@@ -176,6 +176,8 @@ pub struct ScanView<'a> {
     /// Seconds since the list was taken; `None` while there is no result yet
     /// (the page says it is searching).
     pub age_secs: Option<u32>,
+    /// The last search failed (the list is from an earlier one, if any).
+    pub failed: bool,
 }
 
 /// What a page shows besides the settings.
@@ -263,6 +265,7 @@ struct Words {
     /// Before and after the minutes.
     ago_min: [&'static str; 2],
     scan_again: &'static str,
+    scan_failed: &'static str,
     nothing_nearby: &'static str,
     saved_network: &'static str,
     /// Open, needs a password, cannot be joined.
@@ -371,6 +374,7 @@ const EN: Words = Words {
     ago_s: ["Searched ", " s ago"],
     ago_min: ["Searched ", " min ago"],
     scan_again: "Search again",
+    scan_failed: "The search failed. Try again.",
     nothing_nearby: "No networks found.",
     saved_network: "saved",
     kinds: ["open", "password needed", "cannot be joined"],
@@ -470,6 +474,7 @@ const DE: Words = Words {
     ago_s: ["Vor ", " s gesucht"],
     ago_min: ["Vor ", " min gesucht"],
     scan_again: "Neu suchen",
+    scan_failed: "Die Suche ist fehlgeschlagen. Bitte noch einmal versuchen.",
     nothing_nearby: "Keine WLANs gefunden.",
     saved_network: "gespeichert",
     kinds: ["offen", "Passwort n\u{f6}tig", "nicht verbindbar"],
@@ -736,6 +741,43 @@ pub fn write_page(
     footer(out, w, info)
 }
 
+/// Like [`write_page`], but never leaves a cut-off page: a page that does not
+/// fit `out` is written again with fewer of the networks nearby, down to none,
+/// and as the last resort without that section. The buffer is empty again
+/// when this fails.
+///
+/// # Errors
+///
+/// `fmt::Error` when even the page without the list does not fit.
+pub fn write_page_fitting<const N: usize>(
+    out: &mut heapless::String<N>,
+    page: Page,
+    lang: Lang,
+    s: &Settings,
+    info: &PageInfo<'_>,
+) -> fmt::Result {
+    out.clear();
+    if write_page(out, page, lang, s, info).is_ok() {
+        return Ok(());
+    }
+    if let Some(scan) = info.scan {
+        for keep in (0..scan.list.len()).rev() {
+            out.clear();
+            let shorter = PageInfo { scan: Some(ScanView { list: &scan.list[..keep], ..scan }), ..*info };
+            if write_page(out, page, lang, s, &shorter).is_ok() {
+                return Ok(());
+            }
+        }
+        out.clear();
+        let bare = PageInfo { scan: None, ..*info };
+        if write_page(out, page, lang, s, &bare).is_ok() {
+            return Ok(());
+        }
+    }
+    out.clear();
+    Err(fmt::Error)
+}
+
 fn footer(out: &mut impl Write, w: &Words, info: &PageInfo<'_>) -> fmt::Result {
     write!(out, "<p class=\"f\">{} ", w.version)?;
     escape(out, info.version)?;
@@ -960,12 +1002,16 @@ fn nearby(
 ) -> fmt::Result {
     write!(out, "<h2>{}</h2><p class=\"h\">", w.nearby)?;
     match scan.age_secs {
+        None if scan.failed => {}
         None => out.write_str(w.searching)?,
         Some(age) if age < 60 => write!(out, "{}{age}{}", w.ago_s[0], w.ago_s[1])?,
         Some(age) => write!(out, "{}{}{}", w.ago_min[0], age / 60, w.ago_min[1])?,
     }
     out.write_str("</p>")?;
-    if scan.age_secs.is_some() && scan.list.is_empty() {
+    if scan.failed {
+        write!(out, "<p class=\"n e\" role=\"alert\">{}</p>", w.scan_failed)?;
+    }
+    if scan.age_secs.is_some() && !scan.failed && scan.list.is_empty() {
         write!(out, "<p class=\"s\">{}</p>", w.nothing_nearby)?;
     } else if !scan.list.is_empty() {
         out.write_str("<ul class=\"l\">")?;
@@ -999,7 +1045,7 @@ fn nearby(
                 if n.kind == Kind::Password {
                     write!(
                         out,
-                        "<input type=\"password\" name=\"pass\" maxlength=\"63\" required autocomplete=\"new-password\" placeholder=\"{}\">",
+                        "<input type=\"password\" name=\"pass\" minlength=\"8\" maxlength=\"63\" required autocomplete=\"new-password\" placeholder=\"{}\">",
                         w.password
                     )?;
                 }
@@ -1089,6 +1135,7 @@ fn history(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
 mod tests {
     use super::*;
     use crate::form::{LoginForm, apply, parse_login};
+    use crate::nearby::MAX_NEARBY;
     use crate::settings::{Influx, Network};
     use crate::time::TzRule;
     use heapless::String;
@@ -1594,7 +1641,7 @@ mod tests {
     }
 
     fn scanned(list: &[Nearby], age_secs: Option<u32>) -> PageInfo<'_> {
-        PageInfo { scan: Some(ScanView { list, age_secs }), ..INFO }
+        PageInfo { scan: Some(ScanView { list, age_secs, failed: false }), ..INFO }
     }
 
     #[test]
@@ -1639,7 +1686,9 @@ mod tests {
     fn the_password_of_a_nearby_network_is_required_and_hidden() {
         let list = [near("Neighbour", -62, Kind::Password)];
         let html = render(Page::Wifi, Lang::En, &Settings::default(), &scanned(&list, Some(1)));
-        let field = tags(&html, "<input type=\"password\" name=\"pass\" maxlength=\"63\"").next().unwrap();
+        let field = tags(&html, "<input type=\"password\" name=\"pass\" minlength=\"8\" maxlength=\"63\"")
+            .next()
+            .unwrap();
         assert!(field.contains(" required") && !field.contains("value="), "{field}");
     }
 
@@ -1677,9 +1726,11 @@ mod tests {
         assert_eq!(forms(&html).len(), MAX_NETWORKS);
     }
 
-    /// Characters that need the longest escapes, as names of 32 bytes.
+    /// Names of 32 bytes made of the characters with the longest escapes. Never a
+    /// name made by [`worst_saved`] (those have no `&` or `<`).
     fn hostile_name(i: usize) -> Text {
         let pick = |n: usize| ['"', '&', '<'][n % 3];
+        let i = i + 1;
         let mut name: Text = "\"".repeat(29);
         name.extend([pick(i), pick(i / 3), pick(i / 9)]);
         name
@@ -1708,34 +1759,183 @@ mod tests {
     /// The firmware's page buffer (`PAGE_MAX` in `firmware/src/web.rs`).
     const PAGE_MAX: usize = 12 * 1024;
 
-    #[test]
-    fn the_worst_case_list_fits_the_page_buffer() {
-        let list: Vec<_> =
-            (0..crate::nearby::MAX_NEARBY).map(|i| near(&hostile_name(i), -40, Kind::Password)).collect();
-        assert_eq!(list.len(), crate::nearby::MAX_NEARBY);
-        assert!(list.iter().all(|n| n.ssid.len() == 32));
-        let mut worst = 0;
-        // 19 saved networks (one more and the list is full: no forms), all at their longest, one connected.
+    /// 19 saved networks (one more and the list is full: no forms), 32 bytes of
+    /// `"` each, only the last five characters tell them apart.
+    fn worst_saved() -> Settings {
         let mut st = maximal();
-        st.networks.pop();
-        let long_notice =
-            with(Notice::Error(FieldError { field: Field::InfluxBucket, problem: Problem::Invalid }));
-        for lang in LANGS {
-            for base in [INFO, long_notice] {
-                let info =
-                    PageInfo { network: Some(&"N".repeat(32)), signal: Some(-70), ..scanned(&list, Some(1)) };
-                let info = PageInfo { notice: base.notice, ..info };
-                let mut out: String<PAGE_MAX> = String::new();
-                write_page(&mut out, Page::Wifi, lang, &st, &info).expect("the worst case fits the buffer");
-                worst = worst.max(out.len());
-            }
-            // The same with no saved network at all.
-            let info = scanned(&list, Some(1));
-            let mut out: String<PAGE_MAX> = String::new();
-            write_page(&mut out, Page::Wifi, lang, &Settings::default(), &info).expect("fits");
-            worst = worst.max(out.len());
+        st.networks.clear();
+        for i in 0..MAX_NETWORKS - 1 {
+            let tail: Text = (0..5).map(|bit| if i >> bit & 1 == 1 { '\'' } else { '"' }).collect();
+            let ssid = std::format!("{}{tail}", "\"".repeat(27));
+            st.networks.push(Network { ssid: s(&ssid), password: s(&"p".repeat(63)) }).unwrap();
         }
-        std::println!("largest page with the scan list: {worst} bytes of {PAGE_MAX}");
+        assert_eq!(st.networks.len(), 19);
+        st
+    }
+
+    /// The longest notice the WiFi page can carry, in `lang`.
+    fn longest_notice(lang: Lang) -> Notice {
+        let w = words(lang);
+        let fields = [
+            Field::Ssid,
+            Field::Password,
+            Field::OwmKey,
+            Field::Location,
+            Field::City,
+            Field::Latitude,
+            Field::Longitude,
+            Field::Lang,
+            Field::Timezone,
+            Field::Brightness,
+            Field::NightBrightness,
+            Field::TempOffset,
+            Field::QuietFrom,
+            Field::QuietTo,
+            Field::InfluxUrl,
+            Field::InfluxOrg,
+            Field::InfluxBucket,
+            Field::InfluxToken,
+            Field::Request,
+        ];
+        let problems = [
+            Problem::Required,
+            Problem::TooLong,
+            Problem::NotANumber,
+            Problem::OutOfRange,
+            Problem::Full,
+            Problem::Invalid,
+            Problem::TokenForNewHost,
+        ];
+        let mut all = std::vec![Notice::Saved, Notice::NetworksFull];
+        for field in fields {
+            all.extend(problems.map(|problem| Notice::Error(FieldError { field, problem })));
+        }
+        all.into_iter()
+            .max_by_key(|n| {
+                let mut out: String<1024> = String::new();
+                notice(&mut out, w, Some(*n)).unwrap();
+                out.len()
+            })
+            .unwrap()
+    }
+
+    /// The page with everything at its worst: returns what the firmware's
+    /// strategy ([`write_page_fitting`]) made and how many nearby rows it kept.
+    fn worst_page(lang: Lang, list: &[Nearby]) -> (String<PAGE_MAX>, usize) {
+        let address = "http://255.255.255.255/";
+        let connected = worst_saved().networks[7].ssid.clone();
+        let info = PageInfo {
+            address,
+            network: Some(&connected),
+            signal: Some(-70),
+            notice: Some(longest_notice(lang)),
+            scan: Some(ScanView { list, age_secs: Some(u32::MAX), failed: true }),
+            ..INFO
+        };
+        let mut out: String<PAGE_MAX> = String::new();
+        write_page_fitting(&mut out, Page::Wifi, lang, &worst_saved(), &info).expect("a page always fits");
+        let rows = out.matches("<form class=\"a\"").count();
+        (out, rows)
+    }
+
+    #[test]
+    fn the_worst_case_page_is_complete_and_within_the_buffer() {
+        let list: Vec<_> = (0..MAX_NEARBY).map(|i| near(&hostile_name(i), -40, Kind::Password)).collect();
+        assert_eq!(list.len(), MAX_NEARBY);
+        assert!(list.iter().all(|n| n.ssid.len() == 32));
+        for lang in LANGS {
+            let (out, rows) = worst_page(lang, &list);
+            std::println!(
+                "worst case {lang:?}: {} of {PAGE_MAX} bytes, {rows} of {MAX_NEARBY} nearby rows",
+                out.len()
+            );
+            assert!(out.ends_with("</main></body></html>"), "{lang:?}: cut off");
+            assert!(out.contains("action=\"/logout\"") && out.contains("name=\"ssid\""), "{lang:?}");
+            // Nothing is cut: every kept row is a whole <li>.
+            assert_eq!(out.matches("<li>").count(), out.matches("</li>").count());
+            // The unaided page may overflow; the strategy is what saves it.
+            let mut plain: String<PAGE_MAX> = String::new();
+            let overflowed = write_page(
+                &mut plain,
+                Page::Wifi,
+                lang,
+                &worst_saved(),
+                &PageInfo {
+                    scan: Some(ScanView { list: &list, age_secs: Some(u32::MAX), failed: true }),
+                    ..INFO
+                },
+            )
+            .is_err();
+            let mut big = Text::new();
+            let view = ScanView { list: &list, age_secs: Some(u32::MAX), failed: true };
+            let all = PageInfo { scan: Some(view), ..INFO };
+            write_page(&mut Limited(&mut big, usize::MAX), Page::Wifi, lang, &worst_saved(), &all).unwrap();
+            std::println!("  unaided overflow: {overflowed}, every row would take {} bytes", big.len());
+        }
+    }
+
+    /// A buffer that holds `N` bytes of a much bigger one, to try small limits.
+    struct Limited<'a>(&'a mut Text, usize);
+
+    impl Write for Limited<'_> {
+        fn write_str(&mut self, x: &str) -> fmt::Result {
+            if self.0.len() + x.len() > self.1 {
+                return Err(fmt::Error);
+            }
+            self.0.push_str(x);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn rows_that_do_not_fit_are_left_out_whole() {
+        let list: Vec<_> = (0..MAX_NEARBY).map(|i| near(&hostile_name(i), -40, Kind::Password)).collect();
+        let st = worst_saved();
+        let info = |n: usize| PageInfo {
+            scan: Some(ScanView { list: &list[..n], age_secs: Some(1), failed: false }),
+            ..INFO
+        };
+        let size = |n: usize| {
+            let mut out = Text::new();
+            write_page(&mut Limited(&mut out, usize::MAX), Page::Wifi, Lang::En, &st, &info(n)).unwrap();
+            out.len()
+        };
+        // Each row adds to the page, so a limit between two sizes lets exactly that many rows in.
+        for n in 0..MAX_NEARBY {
+            assert!(size(n) < size(n + 1));
+        }
+        for keep in 0..MAX_NEARBY {
+            let limit = size(keep) + 1;
+            let mut out = Text::new();
+            assert!(
+                write_page(&mut Limited(&mut out, limit), Page::Wifi, Lang::En, &st, &info(keep)).is_ok()
+            );
+            let mut out = Text::new();
+            assert!(
+                write_page(&mut Limited(&mut out, limit), Page::Wifi, Lang::En, &st, &info(keep + 1))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn the_normal_case_shows_the_whole_list() {
+        let normal: Vec<_> = (0..MAX_NEARBY)
+            .map(|i| {
+                near(&std::format!("Neighbour network {i:02}, quite long"), -40 - i as i8, Kind::Password)
+            })
+            .collect();
+        for lang in LANGS {
+            let info = PageInfo {
+                scan: Some(ScanView { list: &normal, age_secs: Some(5), failed: false }),
+                network: Some("Home WiFi"),
+                ..INFO
+            };
+            let mut out: String<PAGE_MAX> = String::new();
+            write_page(&mut out, Page::Wifi, lang, &filled(), &info).unwrap();
+            assert_eq!(out.matches("<form class=\"a\"").count(), MAX_NEARBY, "{lang:?}");
+            std::println!("normal case {lang:?}: {} of {PAGE_MAX} bytes", out.len());
+        }
     }
 
     #[test]
