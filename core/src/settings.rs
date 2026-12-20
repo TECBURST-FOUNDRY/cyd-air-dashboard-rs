@@ -311,7 +311,7 @@ impl Writer<'_> {
 
 /// `true` if `s` has a control character (below 0x20 or 0x7F): it would break
 /// a request line or a header if it got that far.
-fn has_control(s: &str) -> bool {
+pub(crate) fn has_control(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7F)
 }
 
