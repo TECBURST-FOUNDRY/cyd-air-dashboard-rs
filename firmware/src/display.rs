@@ -190,7 +190,8 @@ fn view(screen: Screen, login: Option<LoginScreen>) -> View {
     }
 }
 
-/// Address of the settings page and the WiFi connection.
+/// Address of the settings page, the WiFi connection and, while the
+/// fallback hotspot is open, how to join it.
 fn device() -> DeviceInfo {
     let mut url = String::new();
     if let Some([a, b, c, d]) = wifi::ADDRESS.get() {
@@ -205,17 +206,27 @@ fn device() -> DeviceInfo {
             .unwrap_or_default(),
         rssi: signal.map(|(_, rssi)| rssi),
         version: env!("CARGO_PKG_VERSION"),
+        hotspot: hotspot(),
     }
 }
 
-/// The setup screen while the hotspot is open and the home network is not
-/// connected.
-fn setup() -> Option<SetupInfo> {
+/// The open hotspot with its address.
+fn hotspot() -> Option<SetupInfo> {
     let ssid = wifi::HOTSPOT.get().filter(|_| !wifi::LINK.get())?;
     let [a, b, c, d] = wifi::HOTSPOT_IP;
     let mut url = String::new();
     let _ = write!(url, "http://{a}.{b}.{c}.{d}/");
     Some(SetupInfo { ssid, url })
+}
+
+/// The full setup screen: first start, no network saved yet. With a saved
+/// network that is out of reach the normal screens stay and the device
+/// screen shows the hotspot.
+fn setup() -> Option<SetupInfo> {
+    if settings::with(|s| !s.networks.is_empty()) {
+        return None;
+    }
+    hotspot()
 }
 
 /// Fresh weather, or why there is none and when the last data came in.

@@ -16,7 +16,7 @@ use cyd_core::{
     form::{self, LoginForm},
     http::{self, HttpError, SessionCookie},
     settings::{Field, FieldError, Problem},
-    web::{self, LOGIN_PATH, LOGOUT_PATH, LoginView, Notice, Page, PageInfo},
+    web::{self, LOGIN_PATH, LOGOUT_PATH, LoginView, Notice, Page, PageInfo, ScanView},
 };
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex as AsyncMutex};
@@ -33,6 +33,12 @@ const REQUEST_MAX: usize = 3072;
 pub const LISTENERS: usize = 2;
 /// Largest page.
 const PAGE_MAX: usize = 12 * 1024;
+/// A list of networks older than this is searched again when the WiFi page
+/// is opened.
+const SCAN_STALE: Duration = Duration::from_secs(30);
+/// How long a request waits for a new scan, and how often it looks.
+const SCAN_WAIT: Duration = Duration::from_secs(6);
+const SCAN_POLL: Duration = Duration::from_millis(200);
 
 /// Which network a server listens on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,22 +114,38 @@ async fn handle(
         }
     };
 
+    let address = address(side);
+    let path = req.path.split('?').next().unwrap_or("/");
+    let now = Instant::now().as_millis();
+    // A scan takes seconds: ask for it and wait for it before the page
+    // buffer is taken, so no other listener waits for it.
+    let scan_asked = scan_wanted(&req, &address, path, now);
+    if scan_asked {
+        search_again().await;
+    }
+
     let mut head: String<384> = String::new();
     let mut page = PAGE.lock().await;
     let page = &mut *page;
     page.clear();
-    let address = address(side);
     let lang = web::page_lang(req.accept_language);
     let signal = wifi::SIGNAL.get();
-    let path = req.path.split('?').next().unwrap_or("/");
     let saved = req.path.contains("?saved");
-    let now = Instant::now().as_millis();
+    let scan = (path == Page::Wifi.path())
+        .then(|| wifi::SCAN.get())
+        .flatten();
     let mut info = PageInfo {
         version: env!("CARGO_PKG_VERSION"),
         address: &address,
         network: signal.as_ref().map(|(ssid, _)| ssid.as_str()),
         signal: signal.as_ref().map(|(_, rssi)| *rssi),
         notice: saved.then_some(Notice::Saved),
+        scan: (path == Page::Wifi.path()).then_some(ScanView {
+            list: scan.as_ref().map_or(&[], |s| s.list.as_slice()),
+            age_secs: scan
+                .as_ref()
+                .map(|s| u32::try_from(s.taken.elapsed().as_secs()).unwrap_or(u32::MAX)),
+        }),
     };
 
     // Another name for the device (the hotspot answers every DNS query with
@@ -175,6 +197,10 @@ async fn handle(
                 let p = route.unwrap_or(Page::Home);
                 let current = settings::get();
                 match form::apply(p, &current, req.body) {
+                    // "Search again": the scan ran above, nothing to save.
+                    Ok(applied) if applied.scan => {
+                        let _ = http::write_redirect(&mut head, p.path());
+                    }
                     Ok(applied) => match settings::save(applied.settings, applied.wifi_changed) {
                         Ok(()) => {
                             // Back to the page as a GET, so reloading does not post again.
@@ -218,6 +244,42 @@ async fn handle(
         .map_err(|_| ServeError::Connection)?;
     socket.flush().await.map_err(|_| ServeError::Connection)?;
     Ok(())
+}
+
+/// Whether this request needs a fresh scan: `GET /wifi` with a list older
+/// than [`SCAN_STALE`] (or none), or `POST /wifi` asking to search again.
+/// Only after the checks the page itself makes (own address, own origin for
+/// a `POST`, a session), so a stranger cannot trigger scans.
+fn scan_wanted(req: &http::Request<'_>, address: &str, path: &str, now: u64) -> bool {
+    if path != Page::Wifi.path()
+        || !http::host_allowed(req.host, address)
+        || (req.method == "POST" && !http::origin_allowed(req.origin, address))
+        || !req
+            .session
+            .is_some_and(|cookie| AUTH.update(|a| a.touch_session(cookie, now)))
+    {
+        return false;
+    }
+    match req.method {
+        "GET" => wifi::SCAN
+            .get()
+            .is_none_or(|s| s.taken.elapsed() > SCAN_STALE),
+        "POST" => form::apply(Page::Wifi, &settings::get(), req.body).is_ok_and(|a| a.scan),
+        _ => false,
+    }
+}
+
+/// Asks the WiFi task for a scan and waits for a newer result, at most
+/// [`SCAN_WAIT`]; the page then shows whatever list there is.
+async fn search_again() {
+    let before = wifi::SCAN.get().map_or(0, |s| s.generation);
+    wifi::SCAN_REQUEST.signal(());
+    let _ = with_timeout(SCAN_WAIT, async {
+        while wifi::SCAN.get().map_or(0, |s| s.generation) == before {
+            Timer::after(SCAN_POLL).await;
+        }
+    })
+    .await;
 }
 
 /// A plain `403`.
