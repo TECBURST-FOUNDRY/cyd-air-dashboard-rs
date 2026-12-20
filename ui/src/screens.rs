@@ -408,47 +408,93 @@ impl Dashboard {
         let s = strings(lang);
         let linked = !info.url.is_empty();
 
+        // While the fallback hotspot is open the panel shows how to join it
+        // instead of the settings address.
+        let hotspot = info.hotspot.as_ref().filter(|_| !linked);
+        let (hot_ssid, hot_url) = hotspot.map_or(("", ""), |h| (h.ssid.as_str(), h.url.as_str()));
+        let shows_code = linked || hotspot.is_some();
+
         // Texts beside the QR code. Drawn before the QR region, which spans
-        // the whole panel while there is no address and shows the message.
-        let hash = Hasher::new().str(&info.url).str(s.device_heading).str(s.device_hint);
-        if self.changed(d, Region::DevInfo, hash, rect(DEV_TEXT_X - 4, 38, 180, 120), theme::PANEL)? && linked
-        {
-            text(d, &TITLE, s.device_heading, DEV_TEXT_X, 46, Align::Left, theme::TEXT, theme::PANEL)?;
-            let (l1, l2): (String<64>, String<64>) =
-                format::wrap_two_lines(s.device_hint, DEV_TEXT_W, |t| SMALL.width(t));
-            text(d, &SMALL, &l1, DEV_TEXT_X, 76, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
-            text(d, &SMALL, &l2, DEV_TEXT_X, 94, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
-            // The address in big letters, without "http://" and the final
-            // slash; every browser accepts it that way. Falls back to the
-            // small font when it is too long for the big one.
-            let short = display_url(&info.url);
-            if TITLE.width(short) <= DEV_TEXT_W {
-                text(d, &TITLE, short, DEV_TEXT_X, 124, Align::Left, theme::HEADER, theme::PANEL)?;
-            } else {
+        // the whole panel while there is nothing to join and shows the message.
+        let hash = Hasher::new()
+            .str(&info.url)
+            .str(s.device_heading)
+            .str(s.device_hint)
+            .str(hot_ssid)
+            .str(hot_url)
+            .str(s.setup_step_join)
+            .str(s.setup_step_open);
+        if self.changed(d, Region::DevInfo, hash, rect(DEV_TEXT_X - 4, 38, 180, 120), theme::PANEL)? {
+            if let Some(h) = hotspot {
+                // "Scan or join the WiFi", the name, "Open", the address.
+                let (l1, l2): (String<64>, String<64>) =
+                    format::wrap_two_lines(s.setup_step_join, DEV_TEXT_W, |t| SMALL.width(t));
+                let mut y = 46;
+                text(d, &SMALL, &l1, DEV_TEXT_X, y, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
+                if !l2.is_empty() {
+                    y += 18;
+                    text(d, &SMALL, &l2, DEV_TEXT_X, y, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
+                }
+                let name: String<64> = fit(&TITLE, &h.ssid, DEV_TEXT_W);
+                text(d, &TITLE, &name, DEV_TEXT_X, y + 20, Align::Left, theme::HEADER, theme::PANEL)?;
                 text(
                     d,
                     &SMALL,
-                    &fit(&SMALL, short, DEV_TEXT_W),
+                    s.setup_step_open,
                     DEV_TEXT_X,
-                    126,
+                    y + 48,
                     Align::Left,
-                    theme::HEADER,
+                    theme::TEXT_DIM,
                     theme::PANEL,
                 )?;
+                let url: String<64> = fit(&TITLE, display_url(&h.url), DEV_TEXT_W);
+                text(d, &TITLE, &url, DEV_TEXT_X, y + 66, Align::Left, theme::HEADER, theme::PANEL)?;
+            } else if linked {
+                text(d, &TITLE, s.device_heading, DEV_TEXT_X, 46, Align::Left, theme::TEXT, theme::PANEL)?;
+                let (l1, l2): (String<64>, String<64>) =
+                    format::wrap_two_lines(s.device_hint, DEV_TEXT_W, |t| SMALL.width(t));
+                text(d, &SMALL, &l1, DEV_TEXT_X, 76, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
+                text(d, &SMALL, &l2, DEV_TEXT_X, 94, Align::Left, theme::TEXT_DIM, theme::PANEL)?;
+                // The address in big letters, without "http://" and the final
+                // slash; every browser accepts it that way. Falls back to the
+                // small font when it is too long for the big one.
+                let short = display_url(&info.url);
+                if TITLE.width(short) <= DEV_TEXT_W {
+                    text(d, &TITLE, short, DEV_TEXT_X, 124, Align::Left, theme::HEADER, theme::PANEL)?;
+                } else {
+                    text(
+                        d,
+                        &SMALL,
+                        &fit(&SMALL, short, DEV_TEXT_W),
+                        DEV_TEXT_X,
+                        126,
+                        Align::Left,
+                        theme::HEADER,
+                        theme::PANEL,
+                    )?;
+                }
             }
         }
 
-        let hash = Hasher::new().str(&info.url).num(i32::from(linked)).str(if linked {
+        let hash = Hasher::new().str(&info.url).str(hot_ssid).num(i32::from(shows_code)).str(if shows_code {
             ""
         } else {
             s.device_no_wifi
         });
-        let area = if linked { rect(8, 38, 120, 120) } else { rect(8, 38, 304, 120) };
+        let area = if shows_code { rect(8, 38, 120, 120) } else { rect(8, 38, 304, 120) };
         if self.changed(d, Region::DevQr, hash, area, theme::PANEL)? {
-            if linked {
-                let size = qr_size(&info.url, DEV_QR_MAX);
+            if shows_code {
+                // The address of the settings page, or a code that joins the hotspot.
+                let content: String<96> = if hotspot.is_some() {
+                    wifi_join(hot_ssid)
+                } else {
+                    let mut c = String::new();
+                    let _ = c.push_str(&info.url);
+                    c
+                };
+                let size = qr_size(&content, DEV_QR_MAX);
                 let offset = ((DEV_QR_MAX - size) / 2) as i32;
-                draw_qr(d, &info.url, Point::new(10 + offset, 40 + offset), DEV_QR_MAX)?;
+                draw_qr(d, &content, Point::new(10 + offset, 40 + offset), DEV_QR_MAX)?;
             } else {
                 let (l1, l2): (String<64>, String<64>) =
                     format::wrap_two_lines(s.device_no_wifi, 290, |t| TITLE.width(t));

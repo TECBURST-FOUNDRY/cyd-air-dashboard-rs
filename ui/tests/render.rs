@@ -77,6 +77,7 @@ fn view(lang: Lang, screen: Screen) -> View {
             network: s("Home WiFi"),
             rssi: Some(-55),
             version: "0.1.0",
+            hotspot: None,
         },
         setup: None,
         login: None,
@@ -136,7 +137,13 @@ fn device_screen_without_an_address_renders_and_recovers() {
     let mut dash = Dashboard::new();
     let mut v = view(Lang::En, Screen::Device);
     dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
-    v.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.1.0" };
+    v.device = DeviceInfo {
+        url: String::new(),
+        network: String::new(),
+        rssi: None,
+        version: "0.1.0",
+        hotspot: None,
+    };
     let mut d = Counter { pixels: 0 };
     dash.render(&mut d, &v).unwrap();
     assert!(d.pixels > 0);
@@ -156,6 +163,92 @@ fn a_changed_signal_redraws_the_network_lines_but_not_the_qr_code() {
     dash.render(&mut d, &v).unwrap();
     // The bottom panel's text area is about 16 000 pixels; the code alone 13 500.
     assert!(d.pixels > 0 && d.pixels < 25_000, "redrew {} pixels", d.pixels);
+}
+
+/// The fallback: a saved network is out of reach, so the hotspot is open
+/// while the display keeps its normal screens.
+fn fallback_view(lang: Lang, screen: Screen) -> View {
+    let mut v = view(lang, screen);
+    v.connection = Connection::Offline;
+    v.device = DeviceInfo {
+        url: String::new(),
+        network: String::new(),
+        rssi: None,
+        version: "0.1.0",
+        hotspot: Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") }),
+    };
+    v
+}
+
+#[test]
+fn the_fallback_hotspot_is_on_the_device_screen_and_the_others_stay() {
+    for lang in [Lang::En, Lang::De] {
+        let mut dash = Dashboard::new();
+        // The air quality screen is still the air quality screen.
+        let mut air = Counter { pixels: 0 };
+        dash.render(&mut air, &fallback_view(lang, Screen::Air)).unwrap();
+        let mut plain = Counter { pixels: 0 };
+        Dashboard::new().render(&mut plain, &view(lang, Screen::Air)).unwrap();
+        assert!(air.pixels >= 320 * 240 && plain.pixels >= 320 * 240);
+        // The device screen draws the hotspot (a code and its text), not the no-WiFi message.
+        let mut hot = Counter { pixels: 0 };
+        let mut offline = view(lang, Screen::Device);
+        offline.device = DeviceInfo {
+            url: String::new(),
+            network: String::new(),
+            rssi: None,
+            version: "0.1.0",
+            hotspot: None,
+        };
+        Dashboard::new().render(&mut hot, &fallback_view(lang, Screen::Device)).unwrap();
+        let mut message = Counter { pixels: 0 };
+        Dashboard::new().render(&mut message, &offline).unwrap();
+        assert!(hot.pixels >= 320 * 240, "{lang:?} drew {}", hot.pixels);
+        assert_ne!(hot.pixels, message.pixels, "{lang:?}");
+    }
+}
+
+#[test]
+fn the_fallback_hotspot_redraws_only_when_it_changes() {
+    let mut dash = Dashboard::new();
+    let v = fallback_view(Lang::En, Screen::Device);
+    dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
+    let mut again = Counter { pixels: 0 };
+    dash.render(&mut again, &v).unwrap();
+    assert_eq!(again.pixels, 0);
+    // Joining a network closes the hotspot: the settings address takes its place.
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &view(Lang::En, Screen::Device)).unwrap();
+    assert!(d.pixels > 116 * 116, "drew {}", d.pixels);
+    // And back: a hotspot with another name redraws the code.
+    dash.render(&mut Counter { pixels: 0 }, &v).unwrap();
+    let mut other = v.clone();
+    other.device.hotspot.as_mut().unwrap().ssid = s("CYD-Air-FFFF");
+    let mut d = Counter { pixels: 0 };
+    dash.render(&mut d, &other).unwrap();
+    assert!(d.pixels > 0);
+}
+
+#[test]
+fn the_first_start_still_has_the_full_setup_screen() {
+    // No saved network: `setup` is set and wins over the screens; the hotspot in the device data is ignored.
+    let mut v = fallback_view(Lang::En, Screen::Air);
+    v.setup = v.device.hotspot.clone();
+    v.connection = Connection::Online;
+    let mut with_setup = Counter { pixels: 0 };
+    Dashboard::new().render(&mut with_setup, &v).unwrap();
+    let mut setup_only = Counter { pixels: 0 };
+    Dashboard::new().render(&mut setup_only, &setup_view(Lang::En)).unwrap();
+    assert_eq!(with_setup.pixels, setup_only.pixels);
+}
+
+#[test]
+fn a_long_hotspot_name_still_renders() {
+    let mut v = fallback_view(Lang::De, Screen::Device);
+    v.device.hotspot.as_mut().unwrap().ssid = s("CYD-Air-with-a-very-long-name-12");
+    let mut d = Counter { pixels: 0 };
+    Dashboard::new().render(&mut d, &v).unwrap();
+    assert!(d.pixels >= 320 * 240);
 }
 
 #[test]

@@ -148,9 +148,14 @@ pub struct DeviceInfo {
     pub rssi: Option<i8>,
     /// Firmware version, e.g. `0.1.0`.
     pub version: &'static str,
+    /// The setup hotspot while it is open as a fallback (a saved network is
+    /// out of reach): the device screen then shows its name and a QR code to
+    /// join it, in place of the settings address. Unlike [`View::setup`] it
+    /// leaves the other screens as they are.
+    pub hotspot: Option<SetupInfo>,
 }
 
-/// First setup over the device's own hotspot.
+/// The setup hotspot: the first setup over it, or the fallback.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetupInfo {
     /// Name (SSID) of the open hotspot.
@@ -203,7 +208,8 @@ pub struct View {
     pub city: String<32>,
     /// Data of the device screen.
     pub device: DeviceInfo,
-    /// While `Some`, the setup screen replaces whatever `screen` says.
+    /// While `Some`, the setup screen replaces whatever `screen` says (first
+    /// start: no network saved yet).
     pub setup: Option<SetupInfo>,
     /// While `Some`, the login screen replaces everything else, the setup
     /// screen included.

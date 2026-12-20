@@ -57,6 +57,7 @@ fn sample(lang: Lang, screen: Screen) -> View {
             network: s("Home WiFi"),
             rssi: Some(-55),
             version: "0.1.0",
+            hotspot: None,
         },
         setup: None,
         login: None,
@@ -115,12 +116,31 @@ fn main() {
     save(&stuffy, &format!("{dir}/air-stuffy.png"));
     let mut offline = sample(Lang::En, Screen::Device);
     offline.connection = Connection::Offline;
-    offline.device = DeviceInfo { url: String::new(), network: String::new(), rssi: None, version: "0.1.0" };
+    offline.device = DeviceInfo {
+        url: String::new(),
+        network: String::new(),
+        rssi: None,
+        version: "0.1.0",
+        hotspot: None,
+    };
     save(&offline, &format!("{dir}/device-offline.png"));
     let mut weak = sample(Lang::De, Screen::Device);
     weak.device.rssi = Some(-78);
     weak.device.url = s("http://cyd-air-quality-living-room.local/");
     save(&weak, &format!("{dir}/device-weak-long.png"));
+    for lang in [Lang::En, Lang::De] {
+        let mut fallback = sample(lang, Screen::Device);
+        fallback.connection = Connection::Offline;
+        fallback.device = DeviceInfo {
+            url: String::new(),
+            network: String::new(),
+            rssi: None,
+            version: "0.1.0",
+            hotspot: Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") }),
+        };
+        let tag = if lang == Lang::De { "de" } else { "en" };
+        save(&fallback, &format!("{dir}/device-fallback-hotspot-{tag}.png"));
+    }
     let mut login_setup = setup_sample();
     login_setup.login = Some(LoginScreen::Code(LoginCode { code: 987_654, seconds_left: 7 }));
     save(&login_setup, &format!("{dir}/login-over-setup.png"));
