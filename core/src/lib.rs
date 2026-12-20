@@ -17,6 +17,8 @@
 //!   JSON responses; [`http`] and [`sntp`] build requests and check the
 //!   replies they come in. [`http`] also parses the requests of the settings
 //!   web server and writes its responses.
+//! * [`nearby`] cleans up the scan result into the list of networks in range.
+//! * [`hotspot`] decides when the fallback hotspot opens.
 //! * [`settings`] holds everything the user can change, validates it and
 //!   encodes it for the two alternating flash slots.
 //! * [`form`] applies a submitted settings form to the settings; [`web`]
@@ -59,9 +61,11 @@ pub mod crc;
 pub mod dns;
 pub mod form;
 pub mod format;
+pub mod hotspot;
 pub mod http;
 pub mod influx;
 pub mod location;
+pub mod nearby;
 pub mod settings;
 pub mod sntp;
 pub mod text;

@@ -4,23 +4,31 @@
 
 use crate::{phy_cal, settings, state::Shared};
 use core::fmt::Write as _;
-use cyd_core::{settings::Network, time::Backoff};
-use embassy_futures::select::{Either, Either3, select, select3};
+use cyd_core::{
+    hotspot::Fallback,
+    nearby::{self, Kind, MAX_NEARBY, Nearby},
+    settings::Network,
+    time::Backoff,
+};
+use embassy_futures::select::{Either3, Either4, select3, select4};
 use embassy_net::Runner;
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::{
-    AuthenticationMethodConfig, Config, ControllerConfig, Interface, WifiController,
-    ap::AccessPointConfig, scan::ScanConfig, sta::StationConfig,
+    AuthenticationMethod, AuthenticationMethodConfig, Config, ControllerConfig, Interface,
+    WifiController, ap::AccessPointConfig, scan::ScanConfig, sta::StationConfig,
 };
-use heapless::String;
+use heapless::{String, Vec};
 use log::{info, warn};
 
 /// 11 dBm on the 0.25 dBm scale. Full power browns out the CYD's regulator
 /// on USB power and reboots the board.
 const TX_POWER: i8 = 44;
 /// The hotspot opens after the configured networks were unreachable this long.
-const FALLBACK_AFTER: Duration = Duration::from_secs(5 * 60);
+const FALLBACK_AFTER_MS: u64 = 60_000;
+/// Access points a scan returns at most (the list keeps the strongest few).
+const SCAN_MAX: usize = 40;
 /// Address of the device in its own hotspot.
 pub const HOTSPOT_IP: [u8; 4] = [192, 168, 4, 1];
 
@@ -32,6 +40,27 @@ pub static SIGNAL: Shared<Option<(String<32>, i8)>> = Shared::new(None);
 pub static ADDRESS: Shared<Option<[u8; 4]>> = Shared::new(None);
 /// Name of the setup hotspot while it is open.
 pub static HOTSPOT: Shared<Option<String<32>>> = Shared::new(None);
+
+/// The web server asks for a new scan; the `connection` task owns the radio
+/// and answers at its next wait (not while it connects).
+pub static SCAN_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// What the last scan found.
+#[derive(Clone, Debug)]
+pub struct ScanList {
+    /// Strongest first.
+    pub list: Vec<Nearby, MAX_NEARBY>,
+    /// When the list was taken; `None` while no scan has worked yet.
+    pub taken: Option<Instant>,
+    /// Counts the scans, failed ones too; a request is done when it is higher
+    /// than before.
+    pub generation: u32,
+    /// The latest scan failed (`list` and `taken` are from an earlier one).
+    pub failed: bool,
+}
+
+/// The latest scan, `None` before the first one.
+pub static SCAN: Shared<Option<ScanList>> = Shared::new(None);
 
 /// Starts the radio. Call it first thing at boot, while the backlight is
 /// dark and the gas sensor's heater is still off: the full calibration on
@@ -77,19 +106,26 @@ pub async fn connection(mut controller: WifiController<'static>, hotspot: String
             .with_authentication(AuthenticationMethodConfig::Open)
     };
     let mut backoff = Backoff::new(5_000, 60_000);
-    let mut unreachable_since = Instant::now();
+    // The saved networks have been unreachable since then.
+    let mut fallback = Fallback::new(FALLBACK_AFTER_MS, Instant::now().as_millis());
     loop {
         let networks = settings::with(|s| s.networks.clone());
         if networks.is_empty() {
             info!("WiFi: no network configured, opening the setup hotspot {hotspot}");
-            apply(&mut controller, &Config::AccessPoint(ap()));
+            // Station and access point together: ESP-IDF scans only with a
+            // station. It has no name and nobody calls `connect`, so it
+            // never joins anything.
+            apply(
+                &mut controller,
+                &Config::AccessPointStation(StationConfig::default(), ap()),
+            );
             HOTSPOT.set(Some(hotspot.clone()));
-            settings::WIFI_CHANGED.wait().await;
+            idle(&mut controller, None).await;
             backoff.reset();
-            unreachable_since = Instant::now();
+            fallback.restart(Instant::now().as_millis());
             continue;
         }
-        if HOTSPOT.get().is_none() && unreachable_since.elapsed() > FALLBACK_AFTER {
+        if fallback.is_due(Instant::now().as_millis(), HOTSPOT.get().is_some()) {
             warn!("WiFi: no configured network reachable, opening the setup hotspot {hotspot}");
             HOTSPOT.set(Some(hotspot.clone()));
             // Open it right away, even if no network is in range; station
@@ -99,14 +135,25 @@ pub async fn connection(mut controller: WifiController<'static>, hotspot: String
             }
         }
         let Some(network) = strongest(&mut controller, &networks).await else {
-            if wait(&mut backoff, "none of the configured networks in range").await {
-                unreachable_since = Instant::now();
+            let cap = fallback_deadline(&fallback);
+            if wait(
+                &mut controller,
+                &mut backoff,
+                cap,
+                "none of the configured networks in range",
+            )
+            .await
+            {
+                fallback.restart(Instant::now().as_millis());
             }
             continue;
         };
         let Some(station) = station_config(&network) else {
             warn!("WiFi: settings for {} are not valid", network.ssid);
-            wait(&mut backoff, "invalid network").await;
+            let cap = fallback_deadline(&fallback);
+            if wait(&mut controller, &mut backoff, cap, "invalid network").await {
+                fallback.restart(Instant::now().as_millis());
+            }
             continue;
         };
         let config = if HOTSPOT.get().is_some() {
@@ -119,7 +166,10 @@ pub async fn connection(mut controller: WifiController<'static>, hotspot: String
         info!("WiFi: connecting to {}", network.ssid);
         if let Err(e) = controller.connect_async().await {
             warn!("WiFi: {e:?}");
-            wait(&mut backoff, "connecting failed").await;
+            let cap = fallback_deadline(&fallback);
+            if wait(&mut controller, &mut backoff, cap, "connecting failed").await {
+                fallback.restart(Instant::now().as_millis());
+            }
             continue;
         }
         if HOTSPOT.get().is_some() {
@@ -130,28 +180,34 @@ pub async fn connection(mut controller: WifiController<'static>, hotspot: String
                 network.ssid
             );
             HOTSPOT.set(None);
+            // The wait for the next fallback starts now; with the old moment
+            // the loop would open the hotspot again at once.
+            fallback.restart(Instant::now().as_millis());
             let _ = controller.disconnect_async().await;
             continue;
         }
         info!("WiFi: connected to {}", network.ssid);
         LINK.set(true);
         backoff.reset();
+        // A request left over from the connect attempt would scan during DHCP.
+        SCAN_REQUEST.reset();
         loop {
             let rssi = controller.rssi().ok().map(|r| r.clamp(-127, 0) as i8);
             SIGNAL.set(rssi.map(|r| (network.ssid.clone(), r)));
-            match select3(
+            match select4(
                 controller.wait_for_disconnect_async(),
                 Timer::after(Duration::from_secs(15)),
                 settings::WIFI_CHANGED.wait(),
+                SCAN_REQUEST.wait(),
             )
             .await
             {
-                Either3::First(reason) => {
+                Either4::First(reason) => {
                     warn!("WiFi: disconnected ({reason:?})");
                     break;
                 }
-                Either3::Second(()) => {}
-                Either3::Third(()) => {
+                Either4::Second(()) => {}
+                Either4::Third(()) => {
                     let still_valid = settings::with(|s| s.networks.contains(&network));
                     if !still_valid {
                         info!(
@@ -162,12 +218,15 @@ pub async fn connection(mut controller: WifiController<'static>, hotspot: String
                         break;
                     }
                 }
+                Either4::Fourth(()) => {
+                    scan(&mut controller).await;
+                }
             }
         }
         LINK.set(false);
         SIGNAL.set(None);
         ADDRESS.set(None);
-        unreachable_since = Instant::now();
+        fallback.restart(Instant::now().as_millis());
     }
 }
 
@@ -178,21 +237,51 @@ fn apply(controller: &mut WifiController<'static>, config: &Config) {
     let _ = controller.set_max_tx_power(TX_POWER);
 }
 
-/// Waits for the next try; returns early with `true` when the network list
-/// changed meanwhile.
-async fn wait(backoff: &mut Backoff, why: &str) -> bool {
+/// Waits for the next try, serving scan requests meanwhile; returns early
+/// with `true` when the network list changed. `cap` is the moment the
+/// hotspot is due to open: the wait never goes past it.
+async fn wait(
+    controller: &mut WifiController<'static>,
+    backoff: &mut Backoff,
+    cap: Option<Instant>,
+    why: &str,
+) -> bool {
     let ms = backoff.next();
     warn!("WiFi: {why}, next try in {} s", ms / 1000);
-    match select(
-        Timer::after(Duration::from_millis(ms)),
-        settings::WIFI_CHANGED.wait(),
-    )
-    .await
-    {
-        Either::First(()) => false,
-        Either::Second(()) => {
-            backoff.reset();
-            true
+    let mut until = Instant::now() + Duration::from_millis(ms);
+    if let Some(cap) = cap {
+        until = until.min(cap);
+    }
+    let changed = idle(controller, Some(until)).await;
+    if changed {
+        backoff.reset();
+    }
+    changed
+}
+
+/// When the hotspot is due to open, while it is closed.
+fn fallback_deadline(fallback: &Fallback) -> Option<Instant> {
+    fallback
+        .deadline_ms(HOTSPOT.get().is_some())
+        .map(Instant::from_millis)
+}
+
+/// Sleeps until `until` (for ever with `None`) and scans whenever the web
+/// server asks. `true` if the network list changed meanwhile.
+async fn idle(controller: &mut WifiController<'static>, until: Option<Instant>) -> bool {
+    loop {
+        let timer = async {
+            match until {
+                Some(t) => Timer::at(t).await,
+                None => core::future::pending().await,
+            }
+        };
+        match select3(timer, settings::WIFI_CHANGED.wait(), SCAN_REQUEST.wait()).await {
+            Either3::First(()) => return false,
+            Either3::Second(()) => return true,
+            Either3::Third(()) => {
+                scan(controller).await;
+            }
         }
     }
 }
@@ -219,23 +308,14 @@ async fn strongest(
     if let [only] = networks {
         return Some(only.clone());
     }
-    let found = match controller
-        .scan_async(&ScanConfig::default().with_max(20))
-        .await
-    {
-        Ok(found) => found,
-        Err(e) => {
-            warn!("WiFi: scan failed: {e:?}");
-            return None;
-        }
-    };
+    let found = scan(controller).await?;
     networks
         .iter()
         .filter_map(|n| {
             found
                 .iter()
-                .filter(|ap| ap.ssid.as_str() == n.ssid.as_str())
-                .map(|ap| ap.signal_strength)
+                .filter(|(ssid, _)| ssid.as_str() == n.ssid.as_str())
+                .map(|(_, rssi)| *rssi)
                 .max()
                 .map(|rssi| (rssi, n))
         })
@@ -244,6 +324,82 @@ async fn strongest(
             info!("WiFi: {} has the best signal ({rssi} dBm)", n.ssid);
             n.clone()
         })
+}
+
+/// The access point's name, unless the driver cut it: `as_str` stops at the
+/// first byte that is not UTF-8 (or a NUL), which would show or save a name
+/// that is not the network's.
+fn name(ap: &esp_radio::wifi::ap::AccessPointInfo) -> Option<&str> {
+    let name = ap.ssid.as_str();
+    (name.len() == ap.ssid.len()).then_some(name)
+}
+
+/// Scans, publishes the list for the settings page and returns every access
+/// point found (`None` if the scan failed, which is published too).
+async fn scan(controller: &mut WifiController<'static>) -> Option<Vec<(String<32>, i8), SCAN_MAX>> {
+    let found = match controller
+        .scan_async(&ScanConfig::default().with_max(SCAN_MAX))
+        .await
+    {
+        Ok(found) => found,
+        Err(e) => {
+            warn!("WiFi: scan failed: {e:?}");
+            // Whoever waits for the result must not wait for the timeout, and
+            // the page says the search failed.
+            let before = SCAN.get();
+            SCAN.set(Some(ScanList {
+                list: before.as_ref().map(|s| s.list.clone()).unwrap_or_default(),
+                taken: before.as_ref().and_then(|s| s.taken),
+                generation: before.as_ref().map_or(1, |s| s.generation.wrapping_add(1)),
+                failed: true,
+            }));
+            return None;
+        }
+    };
+    let list = nearby::build(found.iter().filter_map(|ap| {
+        Some((
+            name(ap)?.as_bytes(),
+            ap.signal_strength,
+            kind(ap.auth_method),
+        ))
+    }));
+    info!(
+        "WiFi: scan found {} access points, {} networks listed",
+        found.len(),
+        list.len()
+    );
+    let generation = SCAN.get().map_or(1, |s| s.generation.wrapping_add(1));
+    SCAN.set(Some(ScanList {
+        list,
+        taken: Some(Instant::now()),
+        generation,
+        failed: false,
+    }));
+    Some(
+        found
+            .iter()
+            .filter_map(|ap| Some((String::try_from(name(ap)?).ok()?, ap.signal_strength)))
+            .collect(),
+    )
+}
+
+/// What joining a network takes. Only open and WPA2/WPA3 personal networks
+/// can be joined with a name and a password (the station's minimum is WPA2,
+/// see `station_config`); anything else, WPA1 and unknown included, cannot.
+fn kind(method: Option<AuthenticationMethod>) -> Kind {
+    use AuthenticationMethod as A;
+    match method {
+        Some(A::None) => Kind::Open,
+        Some(
+            A::Wpa2Personal
+            | A::WpaWpa2Personal
+            | A::Wpa3Personal
+            | A::Wpa2Wpa3Personal
+            | A::Wpa3ExtPsk
+            | A::Wpa3ExtPskMixed,
+        ) => Kind::Password,
+        _ => Kind::Unsupported,
+    }
 }
 
 /// Drives one IP stack (station or hotspot).

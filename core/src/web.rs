@@ -19,6 +19,7 @@
 
 use core::fmt::{self, Write};
 
+use crate::nearby::{Kind, Nearby};
 use crate::settings::{Field, FieldError, Location, MAX_NETWORKS, Problem, Settings};
 use crate::text::Lang;
 use crate::time::TIMEZONE_GERMANY;
@@ -166,6 +167,19 @@ pub enum Notice {
     NetworksFull,
 }
 
+/// The networks in range, as the WiFi page lists them.
+#[derive(Clone, Copy, Debug)]
+pub struct ScanView<'a> {
+    /// Strongest first (see [`nearby::build`](crate::nearby::build)); empty
+    /// while nothing was found or the first search is still running.
+    pub list: &'a [Nearby],
+    /// Seconds since the list was taken; `None` while there is no result yet
+    /// (the page says it is searching).
+    pub age_secs: Option<u32>,
+    /// The last search failed (the list is from an earlier one, if any).
+    pub failed: bool,
+}
+
 /// What a page shows besides the settings.
 #[derive(Clone, Copy, Debug)]
 pub struct PageInfo<'a> {
@@ -179,6 +193,9 @@ pub struct PageInfo<'a> {
     pub signal: Option<i8>,
     /// A message for the top of the page.
     pub notice: Option<Notice>,
+    /// The networks in range, listed on the WiFi page; without it the page
+    /// has no such section.
+    pub scan: Option<ScanView<'a>>,
 }
 
 /// Writes `s` with `& < > " '` replaced, safe in text and in quoted
@@ -241,6 +258,18 @@ struct Words {
     password_hint: &'static str,
     full_before: &'static str,
     full_after: &'static str,
+    nearby: &'static str,
+    searching: &'static str,
+    /// Before and after the seconds of "Searched 12 s ago".
+    ago_s: [&'static str; 2],
+    /// Before and after the minutes.
+    ago_min: [&'static str; 2],
+    scan_again: &'static str,
+    scan_failed: &'static str,
+    nothing_nearby: &'static str,
+    saved_network: &'static str,
+    /// Open, needs a password, cannot be joined.
+    kinds: [&'static str; 3],
     // Weather
     owm_key: &'static str,
     location: &'static str,
@@ -340,6 +369,15 @@ const EN: Words = Words {
     password_hint: "Leave empty for an open network. Adding a name that is already saved replaces its password.",
     full_before: "At most ",
     full_after: " networks can be saved. Remove one to add another.",
+    nearby: "Networks nearby",
+    searching: "Searching\u{2026}",
+    ago_s: ["Searched ", " s ago"],
+    ago_min: ["Searched ", " min ago"],
+    scan_again: "Search again",
+    scan_failed: "The search failed. Try again.",
+    nothing_nearby: "No networks found.",
+    saved_network: "saved",
+    kinds: ["open", "password needed", "cannot be joined"],
     owm_key: "OpenWeatherMap API key",
     location: "Location",
     auto: "Automatic (from IP address)",
@@ -431,6 +469,15 @@ const DE: Words = Words {
     password_hint: "Leer lassen f\u{fc}r ein offenes Netz. Ein bereits gespeicherter Name ersetzt dessen Passwort.",
     full_before: "Es k\u{f6}nnen h\u{f6}chstens ",
     full_after: " Netze gespeichert werden. Erst eines entfernen.",
+    nearby: "WLANs in der N\u{e4}he",
+    searching: "Suche l\u{e4}uft\u{2026}",
+    ago_s: ["Vor ", " s gesucht"],
+    ago_min: ["Vor ", " min gesucht"],
+    scan_again: "Neu suchen",
+    scan_failed: "Die Suche ist fehlgeschlagen. Bitte noch einmal versuchen.",
+    nothing_nearby: "Keine WLANs gefunden.",
+    saved_network: "gespeichert",
+    kinds: ["offen", "Passwort n\u{f6}tig", "nicht verbindbar"],
     owm_key: "OpenWeatherMap-API-Schl\u{fc}ssel",
     location: "Standort",
     auto: "Automatisch (per IP-Adresse)",
@@ -508,6 +555,7 @@ button{margin:1.5em 0 .5em;width:100%;padding:.8em;background:#2bd4f0;color:#041
 .l{list-style:none;margin:0;padding:0}.l li{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.5rem 0;border-bottom:1px solid #1f2d4d}\
 .l form{margin:0}.l button{margin:0;width:auto;padding:.4em .8em;background:#3a1018;color:#ffb3b3;border:1px solid #ff6b6b}\
 .l small{display:block;color:#8d9bb8}.l em{color:#3ddc84;font-style:normal}\
+.l li{flex-wrap:wrap}.l .a{display:flex;gap:.4rem}.l .a input{width:8rem;padding:.4em}.l .a button{background:#2bd4f0;color:#04101a;border:0}\
 .o{background:none;color:#8d9bb8;border:1px solid #2a3b63}.lo{margin:1.5em 0 0}.lo button{margin:0}";
 
 /// Everything up to and including `<main>`.
@@ -691,6 +739,43 @@ pub fn write_page(
         w.log_out
     )?;
     footer(out, w, info)
+}
+
+/// Like [`write_page`], but never leaves a cut-off page: a page that does not
+/// fit `out` is written again with fewer of the networks nearby, down to none,
+/// and as the last resort without that section. The buffer is empty again
+/// when this fails.
+///
+/// # Errors
+///
+/// `fmt::Error` when even the page without the list does not fit.
+pub fn write_page_fitting<const N: usize>(
+    out: &mut heapless::String<N>,
+    page: Page,
+    lang: Lang,
+    s: &Settings,
+    info: &PageInfo<'_>,
+) -> fmt::Result {
+    out.clear();
+    if write_page(out, page, lang, s, info).is_ok() {
+        return Ok(());
+    }
+    if let Some(scan) = info.scan {
+        for keep in (0..scan.list.len()).rev() {
+            out.clear();
+            let shorter = PageInfo { scan: Some(ScanView { list: &scan.list[..keep], ..scan }), ..*info };
+            if write_page(out, page, lang, s, &shorter).is_ok() {
+                return Ok(());
+            }
+        }
+        out.clear();
+        let bare = PageInfo { scan: None, ..*info };
+        if write_page(out, page, lang, s, &bare).is_ok() {
+            return Ok(());
+        }
+    }
+    out.clear();
+    Err(fmt::Error)
 }
 
 fn footer(out: &mut impl Write, w: &Words, info: &PageInfo<'_>) -> fmt::Result {
@@ -895,12 +980,88 @@ fn wifi(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> f
         networks_full(out, w)?;
         return out.write_str("</p>");
     }
+    if let Some(scan) = &info.scan {
+        nearby(out, w, s, info, scan)?;
+    }
     write!(out, "<h2>{}</h2>", w.add_network)?;
     form_start(out, Page::Wifi)?;
     out.write_str("<input type=\"hidden\" name=\"action\" value=\"add\">")?;
     text_input(out, w.ssid, "ssid", "", 32, " required autocapitalize=\"none\" autocomplete=\"off\"")?;
     password_input(out, w.password, "pass", 63, "new-password")?;
     write!(out, "<p class=\"h\">{}</p><button type=\"submit\">{}</button></form>", w.password_hint, w.add)
+}
+
+/// "Networks nearby": every network in range with the way to add it, and the
+/// button that searches again. Names come from strangers and are escaped.
+fn nearby(
+    out: &mut impl Write,
+    w: &Words,
+    s: &Settings,
+    info: &PageInfo<'_>,
+    scan: &ScanView<'_>,
+) -> fmt::Result {
+    write!(out, "<h2>{}</h2><p class=\"h\">", w.nearby)?;
+    match scan.age_secs {
+        None if scan.failed => {}
+        None => out.write_str(w.searching)?,
+        Some(age) if age < 60 => write!(out, "{}{age}{}", w.ago_s[0], w.ago_s[1])?,
+        Some(age) => write!(out, "{}{}{}", w.ago_min[0], age / 60, w.ago_min[1])?,
+    }
+    out.write_str("</p>")?;
+    if scan.failed {
+        write!(out, "<p class=\"n e\" role=\"alert\">{}</p>", w.scan_failed)?;
+    }
+    if scan.age_secs.is_some() && !scan.failed && scan.list.is_empty() {
+        write!(out, "<p class=\"s\">{}</p>", w.nothing_nearby)?;
+    } else if !scan.list.is_empty() {
+        out.write_str("<ul class=\"l\">")?;
+        for n in scan.list {
+            let saved = s.networks.iter().any(|saved| saved.ssid == n.ssid);
+            out.write_str("<li><span><b>")?;
+            escape(out, &n.ssid)?;
+            let kind = match n.kind {
+                Kind::Open => w.kinds[0],
+                Kind::Password => w.kinds[1],
+                Kind::Unsupported => w.kinds[2],
+            };
+            write!(out, "</b><small>{} ({} dBm) \u{b7} {kind}", signal_word(w, n.rssi), n.rssi)?;
+            if saved {
+                write!(out, " \u{b7} {}", w.saved_network)?;
+                if info.network == Some(n.ssid.as_str()) {
+                    write!(out, " \u{b7} <em>{}</em>", w.connected)?;
+                }
+            }
+            out.write_str("</small></span>")?;
+            // A saved network has no form; neither has one that cannot be joined.
+            // (The section is not shown at all while the saved list is full.)
+            if !saved && n.kind != Kind::Unsupported {
+                write!(
+                    out,
+                    "<form class=\"a\" method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"ssid\" value=\"",
+                    Page::Wifi.path()
+                )?;
+                escape(out, &n.ssid)?;
+                out.write_str("\">")?;
+                if n.kind == Kind::Password {
+                    write!(
+                        out,
+                        "<input type=\"password\" name=\"pass\" minlength=\"8\" maxlength=\"63\" required autocomplete=\"new-password\" placeholder=\"{}\">",
+                        w.password
+                    )?;
+                }
+                // The button carries the action, so no hidden field for it.
+                write!(out, "<button name=\"action\" value=\"add\">{}</button></form>", w.add)?;
+            }
+            out.write_str("</li>")?;
+        }
+        out.write_str("</ul>")?;
+    }
+    write!(
+        out,
+        "<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"action\" value=\"scan\"><button type=\"submit\">{}</button></form>",
+        Page::Wifi.path(),
+        w.scan_again
+    )
 }
 
 fn weather(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
@@ -974,6 +1135,7 @@ fn history(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
 mod tests {
     use super::*;
     use crate::form::{LoginForm, apply, parse_login};
+    use crate::nearby::MAX_NEARBY;
     use crate::settings::{Influx, Network};
     use crate::time::TzRule;
     use heapless::String;
@@ -985,8 +1147,14 @@ mod tests {
         String::try_from(v).unwrap()
     }
 
-    const INFO: PageInfo<'static> =
-        PageInfo { version: "1.2.3", address: "192.168.1.20", network: None, signal: None, notice: None };
+    const INFO: PageInfo<'static> = PageInfo {
+        version: "1.2.3",
+        address: "192.168.1.20",
+        network: None,
+        signal: None,
+        notice: None,
+        scan: None,
+    };
 
     fn with(notice: Notice) -> PageInfo<'static> {
         PageInfo { notice: Some(notice), ..INFO }
@@ -1464,6 +1632,310 @@ mod tests {
         let html = page(Page::Wifi, &one_less);
         assert_eq!(forms(&html).len(), MAX_NETWORKS, "19 remove forms and the add form");
         assert!(html.contains("name=\"ssid\""));
+    }
+
+    // --- networks nearby -----------------------------------------------------------------------
+
+    fn near(ssid: &str, rssi: i8, kind: Kind) -> Nearby {
+        Nearby { ssid: s(ssid), rssi, kind }
+    }
+
+    fn scanned(list: &[Nearby], age_secs: Option<u32>) -> PageInfo<'_> {
+        PageInfo { scan: Some(ScanView { list, age_secs, failed: false }), ..INFO }
+    }
+
+    #[test]
+    fn nearby_networks_are_listed_with_the_way_to_add_each() {
+        let st = filled();
+        let list = [
+            near("Hotel Open", -50, Kind::Open),
+            near("Neighbour", -62, Kind::Password),
+            near("Home WiFi", -70, Kind::Password),
+            near("Campus", -80, Kind::Unsupported),
+        ];
+        let info = PageInfo { network: Some("Home WiFi"), ..scanned(&list, Some(12)) };
+        let html = render(Page::Wifi, Lang::En, &st, &info);
+        assert!(html.contains("<h2>Networks nearby</h2>") && html.contains("Searched 12 s ago"), "{html}");
+        let nearby_part = &html[html.find("Networks nearby").unwrap()..html.find("Add network").unwrap()];
+        assert_eq!(nearby_part.matches("<li>").count(), 4);
+        assert!(nearby_part.contains("<b>Hotel Open</b><small>excellent (-50 dBm) \u{b7} open</small>"));
+        assert!(nearby_part.contains("<b>Neighbour</b><small>good (-62 dBm) \u{b7} password needed</small>"));
+        assert!(nearby_part.contains("<b>Campus</b><small>weak (-80 dBm) \u{b7} cannot be joined</small>"));
+        assert!(nearby_part.contains("<b>Home WiFi</b><small>fair (-70 dBm) \u{b7} password needed \u{b7} saved \u{b7} <em>connected</em></small>"));
+        // Forms: saved (3) + open + password + scan + manual; none for the saved or unsupported entry.
+        let all = forms(&html);
+        let adds: Vec<_> = all[3..].iter().map(|f| f.names().into_iter().collect::<Vec<_>>()).collect();
+        assert_eq!(adds.len(), 4);
+        assert_eq!(adds[0], ["action", "ssid"], "open: one button");
+        assert_eq!(adds[1], ["action", "pass", "ssid"], "password: a field and the button");
+        assert_eq!(adds[2], ["action"], "search again");
+        assert_eq!(adds[3], ["action", "pass", "ssid"], "manual entry stays");
+        assert!(all.iter().all(|f| f.action == "/wifi"));
+        // Each form does what its row says.
+        let got = apply(Page::Wifi, &st, all[3].body().as_bytes()).unwrap();
+        assert_eq!(got.settings.networks.last().unwrap(), &net("Hotel Open", ""));
+        let typed = all[4].body().replace("pass=", "pass=neighbour-pw");
+        let got = apply(Page::Wifi, &st, typed.as_bytes()).unwrap();
+        assert_eq!(got.settings.networks.last().unwrap(), &net("Neighbour", "neighbour-pw"));
+        let again = apply(Page::Wifi, &st, all[5].body().as_bytes()).unwrap();
+        assert!(again.scan && !again.wifi_changed && again.settings == st);
+        assert!(html.contains("type=\"password\" name=\"pass\"") && html.contains(" required"));
+    }
+
+    #[test]
+    fn the_password_of_a_nearby_network_is_required_and_hidden() {
+        let list = [near("Neighbour", -62, Kind::Password)];
+        let html = render(Page::Wifi, Lang::En, &Settings::default(), &scanned(&list, Some(1)));
+        let field = tags(&html, "<input type=\"password\" name=\"pass\" minlength=\"8\" maxlength=\"63\"")
+            .next()
+            .unwrap();
+        assert!(field.contains(" required") && !field.contains("value="), "{field}");
+    }
+
+    #[test]
+    fn the_list_says_when_it_is_searching_old_or_empty() {
+        let none = render(Page::Wifi, Lang::En, &Settings::default(), &scanned(&[], None));
+        assert!(none.contains("Searching\u{2026}") && !none.contains("No networks found"));
+        assert!(none.contains("Search again") && !none.contains("<ul"));
+        let empty = render(Page::Wifi, Lang::En, &Settings::default(), &scanned(&[], Some(3)));
+        assert!(empty.contains("No networks found.") && empty.contains("Searched 3 s ago"));
+        let old = render(Page::Wifi, Lang::En, &Settings::default(), &scanned(&[], Some(125)));
+        assert!(old.contains("Searched 2 min ago"));
+        let de = render(Page::Wifi, Lang::De, &Settings::default(), &scanned(&[], Some(7)));
+        assert!(
+            de.contains("WLANs in der N\u{e4}he")
+                && de.contains("Vor 7 s gesucht")
+                && de.contains("Neu suchen")
+        );
+        // Without scan data (nothing to show) the section is not there.
+        let plain = page(Page::Wifi, &Settings::default());
+        assert!(!plain.contains("Networks nearby") && !plain.contains("Search again"));
+        // Other pages never list networks.
+        let list = [near("X", -50, Kind::Open)];
+        for p in [Page::Home, Page::Weather, Page::Display, Page::Alarm, Page::History] {
+            let html = render(p, Lang::En, &filled(), &scanned(&list, Some(1)));
+            assert!(!html.contains("Networks nearby"), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_full_list_has_no_nearby_section_and_no_add_form() {
+        let list = [near("Hotel", -50, Kind::Open)];
+        let html = render(Page::Wifi, Lang::En, &maximal(), &scanned(&list, Some(1)));
+        assert!(!html.contains("Hotel") && !html.contains("Search again"));
+        assert_eq!(forms(&html).len(), MAX_NETWORKS);
+    }
+
+    /// Names of 32 bytes made of the characters with the longest escapes. Never a
+    /// name made by [`worst_saved`] (those have no `&` or `<`).
+    fn hostile_name(i: usize) -> Text {
+        let pick = |n: usize| ['"', '&', '<'][n % 3];
+        let i = i + 1;
+        let mut name: Text = "\"".repeat(29);
+        name.extend([pick(i), pick(i / 3), pick(i / 9)]);
+        name
+    }
+
+    #[test]
+    fn a_hostile_name_never_appears_unescaped() {
+        let evil = "\"><script>alert(1)</script>'&";
+        let list = [near(evil, -40, Kind::Open), near(&evil.replace("1", "2"), -41, Kind::Password)];
+        for lang in LANGS {
+            let html = render(Page::Wifi, lang, &Settings::default(), &scanned(&list, Some(1)));
+            assert!(!html.contains("<script"), "{html}");
+            assert!(!html.contains("alert(1)</script>"));
+            // The browser reads the name back exactly: the hidden value is the name.
+            let hidden: Vec<_> = tags(&html, "<input type=\"hidden\" name=\"ssid\"")
+                .map(|t| attr(&t, "value").unwrap())
+                .collect();
+            assert_eq!(hidden, [evil, evil.replace("1", "2").as_str()]);
+            // Posting the open entry back saves exactly that name.
+            let all = forms(&html);
+            let got = apply(Page::Wifi, &Settings::default(), all[0].body().as_bytes()).unwrap();
+            assert_eq!(got.settings.networks[0].ssid.as_str(), evil);
+        }
+    }
+
+    /// The firmware's page buffer (`PAGE_MAX` in `firmware/src/web.rs`).
+    const PAGE_MAX: usize = 12 * 1024;
+
+    /// 19 saved networks (one more and the list is full: no forms), 32 bytes of
+    /// `"` each, only the last five characters tell them apart.
+    fn worst_saved() -> Settings {
+        let mut st = maximal();
+        st.networks.clear();
+        for i in 0..MAX_NETWORKS - 1 {
+            let tail: Text = (0..5).map(|bit| if i >> bit & 1 == 1 { '\'' } else { '"' }).collect();
+            let ssid = std::format!("{}{tail}", "\"".repeat(27));
+            st.networks.push(Network { ssid: s(&ssid), password: s(&"p".repeat(63)) }).unwrap();
+        }
+        assert_eq!(st.networks.len(), 19);
+        st
+    }
+
+    /// The longest notice the WiFi page can carry, in `lang`.
+    fn longest_notice(lang: Lang) -> Notice {
+        let w = words(lang);
+        let fields = [
+            Field::Ssid,
+            Field::Password,
+            Field::OwmKey,
+            Field::Location,
+            Field::City,
+            Field::Latitude,
+            Field::Longitude,
+            Field::Lang,
+            Field::Timezone,
+            Field::Brightness,
+            Field::NightBrightness,
+            Field::TempOffset,
+            Field::QuietFrom,
+            Field::QuietTo,
+            Field::InfluxUrl,
+            Field::InfluxOrg,
+            Field::InfluxBucket,
+            Field::InfluxToken,
+            Field::Request,
+        ];
+        let problems = [
+            Problem::Required,
+            Problem::TooLong,
+            Problem::NotANumber,
+            Problem::OutOfRange,
+            Problem::Full,
+            Problem::Invalid,
+            Problem::TokenForNewHost,
+        ];
+        let mut all = std::vec![Notice::Saved, Notice::NetworksFull];
+        for field in fields {
+            all.extend(problems.map(|problem| Notice::Error(FieldError { field, problem })));
+        }
+        all.into_iter()
+            .max_by_key(|n| {
+                let mut out: String<1024> = String::new();
+                notice(&mut out, w, Some(*n)).unwrap();
+                out.len()
+            })
+            .unwrap()
+    }
+
+    /// The page with everything at its worst: returns what the firmware's
+    /// strategy ([`write_page_fitting`]) made and how many nearby rows it kept.
+    fn worst_page(lang: Lang, list: &[Nearby]) -> (String<PAGE_MAX>, usize) {
+        let address = "http://255.255.255.255/";
+        let connected = worst_saved().networks[7].ssid.clone();
+        let info = PageInfo {
+            address,
+            network: Some(&connected),
+            signal: Some(-70),
+            notice: Some(longest_notice(lang)),
+            scan: Some(ScanView { list, age_secs: Some(u32::MAX), failed: true }),
+            ..INFO
+        };
+        let mut out: String<PAGE_MAX> = String::new();
+        write_page_fitting(&mut out, Page::Wifi, lang, &worst_saved(), &info).expect("a page always fits");
+        let rows = out.matches("<form class=\"a\"").count();
+        (out, rows)
+    }
+
+    #[test]
+    fn the_worst_case_page_is_complete_and_within_the_buffer() {
+        let list: Vec<_> = (0..MAX_NEARBY).map(|i| near(&hostile_name(i), -40, Kind::Password)).collect();
+        assert_eq!(list.len(), MAX_NEARBY);
+        assert!(list.iter().all(|n| n.ssid.len() == 32));
+        for lang in LANGS {
+            let (out, rows) = worst_page(lang, &list);
+            std::println!(
+                "worst case {lang:?}: {} of {PAGE_MAX} bytes, {rows} of {MAX_NEARBY} nearby rows",
+                out.len()
+            );
+            assert!(out.ends_with("</main></body></html>"), "{lang:?}: cut off");
+            assert!(out.contains("action=\"/logout\"") && out.contains("name=\"ssid\""), "{lang:?}");
+            // Nothing is cut: every kept row is a whole <li>.
+            assert_eq!(out.matches("<li>").count(), out.matches("</li>").count());
+            // The unaided page may overflow; the strategy is what saves it.
+            let mut plain: String<PAGE_MAX> = String::new();
+            let overflowed = write_page(
+                &mut plain,
+                Page::Wifi,
+                lang,
+                &worst_saved(),
+                &PageInfo {
+                    scan: Some(ScanView { list: &list, age_secs: Some(u32::MAX), failed: true }),
+                    ..INFO
+                },
+            )
+            .is_err();
+            let mut big = Text::new();
+            let view = ScanView { list: &list, age_secs: Some(u32::MAX), failed: true };
+            let all = PageInfo { scan: Some(view), ..INFO };
+            write_page(&mut Limited(&mut big, usize::MAX), Page::Wifi, lang, &worst_saved(), &all).unwrap();
+            std::println!("  unaided overflow: {overflowed}, every row would take {} bytes", big.len());
+        }
+    }
+
+    /// A buffer that holds `N` bytes of a much bigger one, to try small limits.
+    struct Limited<'a>(&'a mut Text, usize);
+
+    impl Write for Limited<'_> {
+        fn write_str(&mut self, x: &str) -> fmt::Result {
+            if self.0.len() + x.len() > self.1 {
+                return Err(fmt::Error);
+            }
+            self.0.push_str(x);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn rows_that_do_not_fit_are_left_out_whole() {
+        let list: Vec<_> = (0..MAX_NEARBY).map(|i| near(&hostile_name(i), -40, Kind::Password)).collect();
+        let st = worst_saved();
+        let info = |n: usize| PageInfo {
+            scan: Some(ScanView { list: &list[..n], age_secs: Some(1), failed: false }),
+            ..INFO
+        };
+        let size = |n: usize| {
+            let mut out = Text::new();
+            write_page(&mut Limited(&mut out, usize::MAX), Page::Wifi, Lang::En, &st, &info(n)).unwrap();
+            out.len()
+        };
+        // Each row adds to the page, so a limit between two sizes lets exactly that many rows in.
+        for n in 0..MAX_NEARBY {
+            assert!(size(n) < size(n + 1));
+        }
+        for keep in 0..MAX_NEARBY {
+            let limit = size(keep) + 1;
+            let mut out = Text::new();
+            assert!(
+                write_page(&mut Limited(&mut out, limit), Page::Wifi, Lang::En, &st, &info(keep)).is_ok()
+            );
+            let mut out = Text::new();
+            assert!(
+                write_page(&mut Limited(&mut out, limit), Page::Wifi, Lang::En, &st, &info(keep + 1))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn the_normal_case_shows_the_whole_list() {
+        let normal: Vec<_> = (0..MAX_NEARBY)
+            .map(|i| {
+                near(&std::format!("Neighbour network {i:02}, quite long"), -40 - i as i8, Kind::Password)
+            })
+            .collect();
+        for lang in LANGS {
+            let info = PageInfo {
+                scan: Some(ScanView { list: &normal, age_secs: Some(5), failed: false }),
+                network: Some("Home WiFi"),
+                ..INFO
+            };
+            let mut out: String<PAGE_MAX> = String::new();
+            write_page(&mut out, Page::Wifi, lang, &filled(), &info).unwrap();
+            assert_eq!(out.matches("<form class=\"a\"").count(), MAX_NEARBY, "{lang:?}");
+            std::println!("normal case {lang:?}: {} of {PAGE_MAX} bytes", out.len());
+        }
     }
 
     #[test]

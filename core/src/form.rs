@@ -6,7 +6,7 @@
 //!
 //! | Page | Names |
 //! |---|---|
-//! | [`Page::Wifi`] | `action=add` with `ssid`, `pass`; or `action=remove` with `index` (0-based, into the saved list) |
+//! | [`Page::Wifi`] | `action=add` with `ssid`, `pass`; or `action=remove` with `index` (0-based, into the saved list); or `action=scan` (changes nothing, see [`Applied::scan`]) |
 //! | [`Page::Weather`] | `owm_key`, `clear_owm_key`; `loc` (`auto`/`fixed`), `city`, `lat`, `lon` |
 //! | [`Page::Display`] | `lang` (`en`/`de`); `tz` (index into [`TIMEZONES`] or `custom`), `tz_custom`; `bright`, `night_bright` |
 //! | [`Page::Alarm`] | `offset`; `buzzer`, `click` (checkboxes); `quiet_from`, `quiet_to` |
@@ -43,6 +43,9 @@ pub struct Applied {
     pub settings: Settings,
     /// Whether the list of WiFi networks changed (the device has to rejoin).
     pub wifi_changed: bool,
+    /// The form asked to search for networks again (`action=scan` on
+    /// [`Page::Wifi`]); the settings are unchanged then and need no saving.
+    pub scan: bool,
 }
 
 /// Applies the form `body` posted to `page` to `current` and validates the
@@ -67,9 +70,10 @@ pub fn apply(page: Page, current: &Settings, body: &[u8]) -> Result<Applied, Fie
         };
         raw.take(page, key, value)?;
     }
+    let scan = page == Page::Wifi && raw.action.as_deref() == Some("scan");
     let settings = raw.apply(page, current)?;
     let wifi_changed = settings.networks != current.networks;
-    Ok(Applied { settings, wifi_changed })
+    Ok(Applied { settings, wifi_changed, scan })
 }
 
 fn err(field: Field, problem: Problem) -> FieldError {
@@ -238,6 +242,8 @@ impl Raw {
                     _ => return Err(err(Field::Request, Problem::Invalid)),
                 }
             }
+            // Nothing to change: the firmware scans when `Applied::scan` is set.
+            Some("scan") => {}
             _ => return Err(err(Field::Request, Problem::Invalid)),
         }
         Ok(())
@@ -738,6 +744,25 @@ mod tests {
         assert!(run(Page::Wifi, &std::format!("action=add&ssid={}", "s".repeat(32))).is_ok());
         // Nothing is stored on an error: a failed replace leaves the old password.
         assert_eq!(base().networks[0].password.as_str(), "secret-password");
+    }
+
+    #[test]
+    fn a_scan_request_changes_nothing_and_says_so() {
+        for body in ["action=scan", "action=scan&ssid=Ignored&pass=ignored", "ssid=x&action=scan"] {
+            let got = apply(Page::Wifi, &base(), body.as_bytes()).unwrap();
+            assert!(got.scan, "{body}");
+            assert!(!got.wifi_changed, "{body}");
+            assert_eq!(got.settings, base(), "{body}");
+        }
+        // Only the WiFi page scans, and the other actions do not.
+        assert!(!apply(Page::Wifi, &base(), b"action=add&ssid=New").unwrap().scan);
+        assert!(!apply(Page::Wifi, &base(), b"action=remove&index=0").unwrap().scan);
+        assert!(!apply(Page::Weather, &base(), b"action=scan").unwrap().scan);
+        assert!(!apply(Page::Alarm, &base(), b"action=scan").unwrap().scan);
+        // The last action wins, like every repeated field.
+        assert!(!apply(Page::Wifi, &base(), b"action=scan&action=add&ssid=N").unwrap().scan);
+        // An unknown action is still an error. stored invalid list is still reported.
+        assert!(apply(Page::Wifi, &base(), b"action=rescan").is_err());
     }
 
     #[test]

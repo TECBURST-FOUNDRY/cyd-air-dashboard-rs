@@ -98,11 +98,26 @@ language makes the network jobs fetch again.
   192.168.4.1/24, DHCP server (edge-dhcp), DNS that answers every A query
   with 192.168.4.1 so phones show the page by themselves.
 - Opened when no network is configured, or when the configured networks
-  were unreachable for 5 minutes (then station and access point run
+  were unreachable for 1 minute (then station and access point run
   together and the station keeps retrying; the hotspot closes once the
-  station is connected).
-- The display shows a setup screen: hotspot name, address, and a QR code
-  that joins the hotspot.
+  station is connected; the wait restarts then, `core::hotspot::Fallback`).
+  The backoff wait never sleeps past that deadline.
+- First start (no network saved): the display shows a setup screen with the
+  hotspot name, address, and a QR code that joins the hotspot. Fallback
+  (a network is saved): the normal screens stay and the Device screen shows
+  the hotspot name, `http://192.168.4.1/` and the join QR code.
+- The WiFi page lists the networks in range (`core::nearby`: no hidden or
+  control-character names, one entry per name, strongest first, at most 6).
+  The page is written with `web::write_page_fitting`: if it does not fit
+  the 12 KiB page buffer (19 saved names made of `"` leave room for one row),
+  it is written again with fewer rows, never served cut off. The `connection`
+  task owns the radio and scans on request (`SCAN_REQUEST`) at every wait,
+  never while connecting; with no network saved it runs access point and an
+  unnamed station, because ESP-IDF cannot scan in access-point-only mode.
+  The web server asks for a scan before it takes the page buffer: on
+  `GET /wifi` when the list is older than 30 s, and on `POST action=scan`
+  (*Search again*), waiting up to 6 s. Both need a session.
+- A network added from the list is posted as `action=add` like a typed one.
 
 ### Display
 
@@ -110,7 +125,7 @@ language makes the network jobs fetch again.
   WiFi network and signal, firmware version. Tap order: Overview → Air →
   Weather → Device.
 - A **Setup** screen replaces the normal screens while the hotspot is open
-  and no station connection exists.
+  and no network is saved (first start).
 
 ## Not in scope
 

@@ -128,7 +128,7 @@ All settings live on the device and are changed in a web browser. No app, no acc
 1. Scan the QR code with your phone, or join the hotspot by hand.
 2. The settings page usually opens by itself; otherwise open `http://192.168.4.1/`.
 3. **Log in** (see below): the page asks for a code that the device shows on its display.
-4. Add your WiFi on the *WiFi* page and save. The device joins your network right away; the other pages hold the weather key, display, alarm and history settings.
+4. Pick your network from *Networks nearby* on the *WiFi* page (an open network with one button, a protected one after typing its password), or type its name by hand for a hidden one. The device joins your network right away; the other pages hold the weather key, display, alarm and history settings.
 
 **Later.** The **Device** screen shows the page's address in your network, e.g. `http://192.168.1.52/`, with a QR code. Anyone in your WiFi can open it, but changing settings needs a login.
 
@@ -142,7 +142,7 @@ A code is valid for 2 minutes; asking again while it is shown keeps the same cod
 
 The settings are split into pages (WiFi, Weather, Display, Sensor & alarm, History) with an overview, in your browser's language. Changes take effect immediately, without a restart. Passwords and keys are write-only, even when logged in. The page shows whether one is set, never the value: leave the field empty to keep it, tick *clear* to remove it. Pointing the InfluxDB URL at another host needs the token entered again, so a stored token is never sent to a server it was not typed for.
 
-If none of your networks can be reached for 5 minutes, for example after moving or a new router, the hotspot opens again until the device is back online.
+If none of your networks can be reached for about a minute, for example after moving or a new router, the hotspot opens again until the device is back online. The normal screens stay; the **Device** screen then shows the hotspot name, a QR code to join it and `192.168.4.1`. Join it, log in and choose the new network from the list. The list comes from a scan (opening the page scans when it is older than 30 s; *Search again* scans anew). Enterprise, WEP and other networks the device cannot join are listed but cannot be added. Some hotel and airport networks ask for a login on a web page; the device cannot do that, so it joins without internet (air quality works, time and weather do not), and a phone on such a network may not be able to reach the settings page.
 
 ## Using it
 
@@ -186,7 +186,7 @@ The settings can be changed by **someone who is at the display**: nothing else i
 - **Who can change settings.** Only a browser that entered the code from the display. The code never goes over the network, and it is shown only while someone is logging in. Six wrong codes lock login for 10 minutes (restarting the device ends the lock, but needs physical access); the display shows a lock notice for the first 2 minutes of it. Codes and tokens come from the hardware random number generator and are compared in constant time. A `POST` from another web site (any `Origin` that is not the device's own address) is refused before anything else, and the session cookie is `HttpOnly; SameSite=Strict`. A request for any other `Host` than the device's own IP is redirected to it first: in the setup hotspot every name resolves to the device, and no page may be shown under a foreign name.
 - **Someone on the WiFi can annoy, not get in.** Anyone in the same network can keep the login locked (one request for a code, then 6 wrong guesses, every 10 minutes), so the owner has to restart the device to log in. They can also light up the display for 2 minutes at a time by requesting codes. Sessions that are already open are not affected by the lock.
 - **Plain HTTP.** The pages are not encrypted. Anyone who can read your WiFi traffic can see the session cookie and take over the session, and can read the OpenWeatherMap key and the InfluxDB token when the device sends them: the weather request carries the key in its URL and the history push carries the token in a header, both over plain HTTP. The location lookup (ip-api.com, from your public IP address) is plain HTTP too. Use a WiFi network you trust, and a long WPA2/WPA3 passphrase.
-- **The open setup hotspot.** `CYD-Air-XXXX` has no password, so anyone nearby can join it while it is open (no WiFi configured, or none reachable for 5 minutes) and can see the pages and the session cookie. They still cannot log in without reading the display. Whoever reads the display can, so do not leave a device in setup mode where strangers can see it. The WiFi passwords you type there cross the open hotspot unencrypted.
+- **The open setup hotspot.** `CYD-Air-XXXX` has no password, so anyone nearby can join it while it is open (no WiFi configured, or none reachable for about a minute) and can see the pages and the session cookie. They still cannot log in without reading the display. Whoever reads the display can, so do not leave a device in setup mode where strangers can see it. The WiFi passwords you type there cross the open hotspot unencrypted.
 - **At rest.** The settings, including secrets, sit unencrypted in flash (see [Configuration](#configuration)); someone holding the device can read them.
 - **Not covered.** HTTPS, and logins that survive a restart.
 
@@ -210,7 +210,7 @@ flowchart LR
 
 | Crate | Role | Tests |
 |---|---|---|
-| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 229 unit tests + doc test |
+| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 252 unit tests + doc test |
 | [`drivers`](drivers) | Device drivers on `embedded-hal` 1.0 traits, with bounded waits instead of endless busy loops. | bus traffic checked with `embedded-hal-mock` |
 | [`ui`](ui) | Draws a plain `View` struct onto any `embedded-graphics` target: the panel on the device, an image on the host. | render tests and PNG previews |
 | [`firmware`](firmware) | The glue: one Embassy task per device, sharing small values. | built in CI for `xtensa-esp32-none-elf` |
