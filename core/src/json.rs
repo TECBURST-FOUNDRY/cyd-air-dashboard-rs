@@ -18,8 +18,41 @@ use serde::de::{self, DeserializeOwned, IgnoredAny, SeqAccess, Visitor};
 /// unescaped strings.
 const UNESCAPE_BUFFER: usize = 256;
 
+/// Deepest nesting of arrays and objects accepted; the services used here
+/// stay below 6.
+const MAX_DEPTH: usize = 16;
+
+/// `true` if arrays and objects nest deeper than [`MAX_DEPTH`]. Brackets
+/// inside strings do not count.
+fn too_deep(body: &[u8]) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
+    for b in body {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            b'[' | b'{' if !in_string => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return true;
+                }
+            }
+            b']' | b'}' if !in_string => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Parses a JSON document from bytes, resolving string escapes.
+///
+/// The parser calls itself once per nesting level, without a limit, and the
+/// answers come over plain HTTP: a forged `[[[[...` would overflow the stack
+/// and restart the device, so such a document is refused first.
 pub(crate) fn from_slice<T: DeserializeOwned>(body: &[u8]) -> Result<T, serde_json_core::de::Error> {
+    if too_deep(body) {
+        return Err(serde_json_core::de::Error::CustomError);
+    }
     let mut scratch = [0_u8; UNESCAPE_BUFFER];
     serde_json_core::from_slice_escaped(body, &mut scratch).map(|(value, _consumed)| value)
 }
@@ -113,5 +146,42 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Capped<T, N>
         }
 
         deserializer.deserialize_seq(CappedVisitor(core::marker::PhantomData))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::format;
+
+    #[derive(Debug, Deserialize)]
+    struct Known {
+        a: u8,
+    }
+
+    fn nested(open: &str, close: &str, levels: usize) -> std::string::String {
+        format!("{{\"x\":{}1{},\"a\":7}}", open.repeat(levels), close.repeat(levels))
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_before_the_parser_recurses() {
+        // The object itself is one level.
+        assert_eq!(from_slice::<Known>(nested("[", "]", MAX_DEPTH - 1).as_bytes()).unwrap().a, 7);
+        assert!(from_slice::<Known>(nested("[", "]", MAX_DEPTH).as_bytes()).is_err());
+        assert!(from_slice::<Known>(nested("{\"y\":", "}", MAX_DEPTH).as_bytes()).is_err());
+        // As large as the weather buffer, never closed.
+        let flood = format!("{{\"x\":{}", "[".repeat(6000));
+        assert!(from_slice::<Known>(flood.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn brackets_in_strings_and_side_by_side_are_not_nesting() {
+        let text = format!("{{\"x\":\"\\\"{}\",\"a\":7}}", "[".repeat(100));
+        assert_eq!(from_slice::<Known>(text.as_bytes()).unwrap().a, 7);
+        let wide = format!("{{\"x\":[{}[]],\"a\":7}}", "[],".repeat(100));
+        assert_eq!(from_slice::<Known>(wide.as_bytes()).unwrap().a, 7);
+        // An escaped quote does not end the string and hide what follows it.
+        let hidden = format!("{{\"x\":\"\\\\\",\"y\":{}", "[".repeat(100));
+        assert!(too_deep(hidden.as_bytes()));
     }
 }

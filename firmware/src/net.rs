@@ -153,9 +153,17 @@ pub async fn sntp_time(stack: Stack<'static>, server: &str) -> Result<i64, NetEr
         .await
         .map_err(|_| NetError::Connect)?;
     let mut reply = [0u8; 128];
-    let (n, _) = with_timeout(Duration::from_secs(5), socket.recv_from(&mut reply))
-        .await
-        .map_err(|_| NetError::Timeout)?
-        .map_err(|_| NetError::Protocol)?;
+    // Datagrams from anyone but the server are not an answer.
+    let n = with_timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.recv_from(&mut reply).await {
+                Ok((n, from)) if from.endpoint == server => break Ok(n),
+                Ok(_) => {}
+                Err(_) => break Err(NetError::Protocol),
+            }
+        }
+    })
+    .await
+    .map_err(|_| NetError::Timeout)??;
     sntp::parse_reply(&reply[..n]).map_err(|_| NetError::Protocol)
 }

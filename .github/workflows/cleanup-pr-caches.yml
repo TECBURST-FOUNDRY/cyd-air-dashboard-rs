@@ -11,7 +11,7 @@ defaults:
     shell: bash
 jobs:
   cleanup:
-    runs-on: ${{ format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
     timeout-minutes: 5
     permissions:
       contents: read

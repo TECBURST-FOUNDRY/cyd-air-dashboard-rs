@@ -44,6 +44,9 @@ const SCAN_STALE: Duration = Duration::from_secs(30);
 const SCAN_WAIT: Duration = Duration::from_secs(6);
 const SCAN_POLL: Duration = Duration::from_millis(200);
 
+/// How long a client may take to accept the answer, up to its last 2 KiB.
+const WRITE_TIME: Duration = Duration::from_secs(5);
+
 /// Which network a server listens on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -72,7 +75,7 @@ pub async fn serve(stack: Stack<'static>, side: Side) {
         }
         match with_timeout(
             Duration::from_secs(15),
-            handle(&mut socket, side, &mut request),
+            handle(&mut socket, stack, side, &mut request),
         )
         .await
         {
@@ -90,11 +93,13 @@ enum ServeError {
     Connection,
     Request(#[allow(dead_code, reason = "shown in the log")] HttpError),
     TooLarge,
+    TooSlow,
 }
 
 /// Answers one request.
 async fn handle(
     socket: &mut TcpSocket<'_>,
+    stack: Stack<'static>,
     side: Side,
     buf: &mut [u8; REQUEST_MAX],
 ) -> Result<(), ServeError> {
@@ -118,7 +123,7 @@ async fn handle(
         }
     };
 
-    let address = address(side);
+    let address = address(stack, side);
     let path = req.path.split('?').next().unwrap_or("/");
     let now = Instant::now().as_millis();
     // A scan takes seconds: ask for it and wait for it before the page
@@ -128,9 +133,9 @@ async fn handle(
         search_again().await;
     }
 
-    let mut head: String<384> = String::new();
-    let mut page = PAGE.lock().await;
-    let page = &mut *page;
+    let mut head: String<{ http::HEAD_MAX }> = String::new();
+    let mut guard = PAGE.lock().await;
+    let page = &mut *guard;
     page.clear();
     let lang = web::page_lang(req.accept_language);
     let signal = wifi::SIGNAL.get();
@@ -247,16 +252,17 @@ async fn handle(
         let length = first.len() + style.len() + rest.len();
         let _ = http::write_response_header(&mut head, 200, "text/html; charset=utf-8", length);
     }
-    socket
-        .write_all(head.as_bytes())
-        .await
-        .map_err(|_| ServeError::Connection)?;
-    for part in [first, style, rest] {
-        socket
-            .write_all(part.as_bytes())
-            .await
-            .map_err(|_| ServeError::Connection)?;
-    }
+    // The buffer is shared: a client that does not read must not keep it.
+    with_timeout(WRITE_TIME, async {
+        for part in [head.as_str(), first, style, rest] {
+            socket.write_all(part.as_bytes()).await?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| ServeError::TooSlow)?
+    .map_err(|_: embassy_net::tcp::Error| ServeError::Connection)?;
+    drop(guard);
     socket.flush().await.map_err(|_| ServeError::Connection)?;
     Ok(())
 }
@@ -312,7 +318,7 @@ async fn search_again() {
 /// need be (see [`web::write_page_fitting`]), never cut off. If even the page
 /// without that list does not fit, a `500` says so.
 fn settings_page(
-    head: &mut String<384>,
+    head: &mut String<{ http::HEAD_MAX }>,
     page: &mut String<PAGE_MAX>,
     p: Page,
     lang: cyd_core::text::Lang,
@@ -327,7 +333,7 @@ fn settings_page(
 }
 
 /// A plain `403`.
-fn forbidden(head: &mut String<384>, page: &mut String<PAGE_MAX>) {
+fn forbidden(head: &mut String<{ http::HEAD_MAX }>, page: &mut String<PAGE_MAX>) {
     let _ = page.push_str("Forbidden");
     let _ = http::write_response_header(head, 403, "text/plain; charset=utf-8", page.len());
 }
@@ -344,7 +350,7 @@ fn login_view(now: u64) -> LoginView {
 /// `POST /login`: a code is asked for or entered. The right one answers with
 /// the session cookie; everything else shows the login page again.
 fn login(
-    head: &mut String<384>,
+    head: &mut String<{ http::HEAD_MAX }>,
     page: &mut String<PAGE_MAX>,
     body: &[u8],
     lang: cyd_core::text::Lang,
@@ -385,10 +391,11 @@ fn login(
 }
 
 /// The page's own address, e.g. `http://192.168.4.1/`.
-fn address(side: Side) -> String<32> {
+fn address(stack: Stack<'static>, side: Side) -> String<32> {
     let ip = match side {
         Side::Hotspot => Some(wifi::HOTSPOT_IP),
-        Side::Home => wifi::ADDRESS.get(),
+        // From the network itself, so it is never missing while a request is here.
+        Side::Home => stack.config_v4().map(|c| c.address.address().octets()),
     };
     let mut s = String::new();
     if let Some([a, b, c, d]) = ip {
