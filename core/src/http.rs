@@ -356,7 +356,17 @@ pub fn write_redirect_with_cookie(
     write!(out, "Content-Length: 0\r\n{SERVER_HEADERS}\r\n")
 }
 
-const SERVER_HEADERS: &str = "Connection: close\r\nCache-Control: no-store\r\n";
+/// Room for the longest answer header (a redirect that sets the cookie).
+pub const HEAD_MAX: usize = 640;
+
+/// On every answer. The pages have no script, so none may run, and no other
+/// site may show them in a frame. The referrer policy must not be
+/// `no-referrer`: browsers then send `Origin: null` with a form, which
+/// [`origin_allowed`] refuses.
+const SERVER_HEADERS: &str = "Connection: close\r\nCache-Control: no-store\r\n\
+    X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n\
+    Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
+    form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n";
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
@@ -519,18 +529,14 @@ mod tests {
 
     #[test]
     fn response_header_closes_and_forbids_caching() {
-        let mut s: String<256> = String::new();
+        let mut s: String<HEAD_MAX> = String::new();
         write_response_header(&mut s, 200, "text/html; charset=utf-8", 1234).unwrap();
-        assert_eq!(
-            s.as_str(),
-            "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1234\r\n\
-             Connection: close\r\nCache-Control: no-store\r\n\r\n"
-        );
-        let mut s: String<256> = String::new();
+        assert_eq!(s.as_str(), std::format!("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 1234\r\n{SERVER_HEADERS}\r\n").as_str());
+        let mut s: String<HEAD_MAX> = String::new();
         write_response_header(&mut s, 400, "text/plain", 0).unwrap();
         assert!(s.starts_with("HTTP/1.0 400 Bad Request\r\n"));
         // What the server writes, the response parser must understand.
-        let mut s: String<256> = String::new();
+        let mut s: String<HEAD_MAX> = String::new();
         write_response_header(&mut s, 200, "text/plain", 2).unwrap();
         s.push_str("ok").unwrap();
         assert_eq!(parse_response(s.as_bytes()), Ok(Response { status: 200, body: b"ok" }));
@@ -538,12 +544,12 @@ mod tests {
 
     #[test]
     fn redirect_points_to_the_location() {
-        let mut s: String<256> = String::new();
+        let mut s: String<HEAD_MAX> = String::new();
         write_redirect(&mut s, "/").unwrap();
         assert_eq!(
             s.as_str(),
-            "HTTP/1.0 302 Found\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\
-             Cache-Control: no-store\r\n\r\n"
+            std::format!("HTTP/1.0 302 Found\r\nLocation: /\r\nContent-Length: 0\r\n{SERVER_HEADERS}\r\n")
+                .as_str()
         );
         assert_eq!(parse_response(s.as_bytes()).unwrap().status, 302);
         let mut tiny: String<10> = String::new();
@@ -644,29 +650,35 @@ mod tests {
     #[test]
     fn responses_set_and_clear_the_session_cookie() {
         let token = "0123456789abcdef0123456789ABCDEF";
-        let mut s: String<384> = String::new();
+        let mut s: String<HEAD_MAX> = String::new();
         write_response_header_with_cookie(&mut s, 200, "text/html", 5, Some(SessionCookie::Set(token)))
             .unwrap();
         assert_eq!(
             s.as_str(),
-            "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\
+            std::format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\
              Set-Cookie: cyd_session=0123456789abcdef0123456789ABCDEF; Path=/; HttpOnly; SameSite=Strict\r\n\
-             Content-Length: 5\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
+             Content-Length: 5\r\n{SERVER_HEADERS}\r\n"
+            )
+            .as_str()
         );
         s.push_str("hello").unwrap();
         assert_eq!(parse_response(s.as_bytes()), Ok(Response { status: 200, body: b"hello" }));
 
-        let mut s: String<384> = String::new();
+        let mut s: String<HEAD_MAX> = String::new();
         write_redirect_with_cookie(&mut s, "/", Some(SessionCookie::Set(token))).unwrap();
         assert_eq!(
             s.as_str(),
-            "HTTP/1.0 302 Found\r\nLocation: /\r\n\
+            std::format!(
+                "HTTP/1.0 302 Found\r\nLocation: /\r\n\
              Set-Cookie: cyd_session=0123456789abcdef0123456789ABCDEF; Path=/; HttpOnly; SameSite=Strict\r\n\
-             Content-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
+             Content-Length: 0\r\n{SERVER_HEADERS}\r\n"
+            )
+            .as_str()
         );
         assert_eq!(parse_response(s.as_bytes()).unwrap().status, 302);
 
-        let mut s: String<384> = String::new();
+        let mut s: String<HEAD_MAX> = String::new();
         write_redirect_with_cookie(&mut s, "/login", Some(SessionCookie::Clear)).unwrap();
         assert!(s.contains("\r\nSet-Cookie: cyd_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0\r\n"));
         assert!(s.contains("Location: /login\r\n"));
@@ -674,14 +686,35 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_header_fits_and_carries_the_protection() {
+        let token = "0123456789abcdef0123456789ABCDEF";
+        let mut s: String<HEAD_MAX> = String::new();
+        // Longer than any address or path of the device.
+        let location = "http://255.255.255.255/history?saved-and-more-of-it";
+        write_redirect_with_cookie(&mut s, location, Some(SessionCookie::Set(token))).unwrap();
+        for header in [
+            "\r\nConnection: close\r\n",
+            "\r\nCache-Control: no-store\r\n",
+            "\r\nX-Frame-Options: DENY\r\n",
+            "\r\nX-Content-Type-Options: nosniff\r\n",
+            "\r\nReferrer-Policy: same-origin\r\n",
+            "\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
+             form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n",
+        ] {
+            assert!(s.contains(header), "{header:?}");
+        }
+        assert!(s.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
     fn nothing_but_hex_goes_into_a_cookie_header() {
         for bad in ["", "abc\r\nSet-Cookie: x=y", "a b", "abc;", "g", "ab\u{e4}"] {
-            let mut s: String<384> = String::new();
+            let mut s: String<HEAD_MAX> = String::new();
             assert!(
                 write_redirect_with_cookie(&mut s, "/", Some(SessionCookie::Set(bad))).is_err(),
                 "{bad:?}"
             );
-            let mut s: String<384> = String::new();
+            let mut s: String<HEAD_MAX> = String::new();
             let r = write_response_header_with_cookie(
                 &mut s,
                 200,
@@ -695,7 +728,7 @@ mod tests {
 
     #[test]
     fn forbidden_has_its_own_reason() {
-        let mut s: String<256> = String::new();
+        let mut s: String<HEAD_MAX> = String::new();
         write_response_header(&mut s, 403, "text/plain", 0).unwrap();
         assert!(s.starts_with("HTTP/1.0 403 Forbidden\r\n"));
     }

@@ -23,13 +23,17 @@ defaults:
 # 'tecburst-ci'). The repository variable CI_RUNNER only switches to another
 # label prefix, deliberately.
 #
+# Pull requests from forks run on GitHub's machines, never on the pool. This
+# is no protection against a fork that edits this file: that is the approval
+# every outside contributor's run needs, so read .github/ before approving.
+#
 # Every commit is tested once on dev and reaches main by fast-forward, so
 # pushes to main skip the build jobs.
 
 jobs:
   lint:
     name: Lint workflows
-    runs-on: ${{ format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +86,7 @@ jobs:
   host:
     name: ${{ matrix.crate }} (host)
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-    runs-on: ${{ format('{0}-m', vars.CI_RUNNER || 'tecburst-ci') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || format('{0}-m', vars.CI_RUNNER || 'tecburst-ci') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -130,7 +134,7 @@ jobs:
   firmware:
     name: Firmware (xtensa-esp32)
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-    runs-on: ${{ format('{0}-l', vars.CI_RUNNER || 'tecburst-ci') }}  # peak 2140 MiB (2026-10-27)
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || format('{0}-l', vars.CI_RUNNER || 'tecburst-ci') }}  # peak 2140 MiB (2026-10-27)
     timeout-minutes: 30
     defaults:
       run:
@@ -164,7 +168,7 @@ jobs:
     name: ci-ok
     if: always()
     needs: [lint, host, firmware]
-    runs-on: ${{ format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || format('{0}-xs', vars.CI_RUNNER || 'tecburst-ci') }}
     timeout-minutes: 2
     steps:
       - env:

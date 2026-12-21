@@ -858,7 +858,7 @@ pub enum LoginView {
     /// Locked after too many wrong codes.
     Locked {
         /// Whole minutes left.
-        minutes_left: u8,
+        minutes_left: u16,
     },
 }
 

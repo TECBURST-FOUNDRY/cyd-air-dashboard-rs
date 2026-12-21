@@ -76,7 +76,7 @@ fn view(lang: Lang, screen: Screen) -> View {
             url: s("http://192.168.1.50/"),
             network: s("Home WiFi"),
             rssi: Some(-55),
-            version: "0.1.0",
+            version: "0.2.0",
             hotspot: None,
         },
         setup: None,
@@ -107,6 +107,30 @@ fn every_screen_renders_in_every_language() {
         let mut d = Counter { pixels: 0 };
         Dashboard::new().render(&mut d, &setup_view(lang)).unwrap();
         assert!(d.pixels >= 320 * 240, "{lang:?} setup drew {}", d.pixels);
+    }
+}
+
+/// The weather comes over plain HTTP, so its numbers can be anything.
+#[test]
+fn absurd_values_do_not_panic() {
+    for v in [f32::MAX, f32::MIN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e10, -1e10] {
+        for lang in [Lang::En, Lang::De] {
+            for screen in [Screen::Overview, Screen::Air, Screen::Weather, Screen::Device] {
+                let mut view = view(lang, screen);
+                view.climate = Some(Climate { temperature: v, humidity: v });
+                let weather = view.weather.as_mut().unwrap();
+                (weather.temperature, weather.feels_like, weather.wind) = (v, v, v);
+                weather.humidity = u8::MAX;
+                weather.sun = Some(SunEvent { rise: true, hour: u8::MAX, minute: u8::MAX });
+                weather.description = s(&"W".repeat(48));
+                weather.forecast.clear();
+                while !weather.forecast.is_full() {
+                    let f = Forecast { hour: u8::MAX, temp: v, pop: v, icon: [0xFF; 2] };
+                    weather.forecast.push(f).unwrap();
+                }
+                Dashboard::new().render(&mut Counter { pixels: 0 }, &view).unwrap();
+            }
+        }
     }
 }
 
@@ -141,7 +165,7 @@ fn device_screen_without_an_address_renders_and_recovers() {
         url: String::new(),
         network: String::new(),
         rssi: None,
-        version: "0.1.0",
+        version: "0.2.0",
         hotspot: None,
     };
     let mut d = Counter { pixels: 0 };
@@ -174,7 +198,7 @@ fn fallback_view(lang: Lang, screen: Screen) -> View {
         url: String::new(),
         network: String::new(),
         rssi: None,
-        version: "0.1.0",
+        version: "0.2.0",
         hotspot: Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") }),
     };
     v
@@ -197,7 +221,7 @@ fn the_fallback_hotspot_is_on_the_device_screen_and_the_others_stay() {
             url: String::new(),
             network: String::new(),
             rssi: None,
-            version: "0.1.0",
+            version: "0.2.0",
             hotspot: None,
         };
         Dashboard::new().render(&mut hot, &fallback_view(lang, Screen::Device)).unwrap();
@@ -372,7 +396,7 @@ fn a_new_code_redraws_the_digits() {
     assert!(d.pixels > 0 && d.pixels < 320 * 100, "redrew {} pixels", d.pixels);
 }
 
-fn locked_view(lang: Lang, screen: Screen, minutes_left: u8) -> View {
+fn locked_view(lang: Lang, screen: Screen, minutes_left: u16) -> View {
     let mut v = view(lang, screen);
     v.login = Some(LoginScreen::Locked { minutes_left });
     v

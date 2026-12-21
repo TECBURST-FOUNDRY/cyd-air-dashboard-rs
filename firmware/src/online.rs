@@ -87,11 +87,16 @@ pub async fn run(stack: Stack<'static>) {
             });
         }
         let up = wifi::LINK.get() && stack.is_config_up();
-        if up && !was_up {
-            if let Some(c) = stack.config_v4() {
+        // Every round, not only on the way up: a drop and reconnect during a
+        // fetch goes unseen here, but the WiFi task has cleared the address.
+        if up && let Some(c) = stack.config_v4() {
+            let ip = Some(c.address.address().octets());
+            if wifi::ADDRESS.get() != ip {
                 info!("Network: address {}", c.address);
-                wifi::ADDRESS.set(Some(c.address.address().octets()));
+                wifi::ADDRESS.set(ip);
             }
+        }
+        if up && !was_up {
             // Back online: refresh right away instead of waiting for the schedule.
             let now = Instant::now();
             due.weather = now;

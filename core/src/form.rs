@@ -331,21 +331,18 @@ impl Raw {
             bucket: self.influx_bucket.as_ref().map_or_else(|| current.influx.bucket.clone(), trimmed),
             token: secret(self.influx_token.as_ref(), self.clear_influx_token, &current.influx.token),
         };
-        // A stored token that stays must not go to a host it was not entered for.
+        // A stored token that stays must not go to a host or port it was not entered for.
         let entered = self.influx_token.as_ref().is_some_and(|t| !trimmed(t).is_empty());
         if !entered
             && !s.influx.token.is_empty()
-            && let Some(new) = host_of(&s.influx.url)
-            && host_of(&current.influx.url).is_none_or(|old| !old.eq_ignore_ascii_case(new))
+            && let Some(new) = influx_endpoint(&s.influx.url)
+            && influx_endpoint(&current.influx.url)
+                .is_none_or(|old| old.1 != new.1 || !old.0.eq_ignore_ascii_case(new.0))
         {
             return Err(err(Field::InfluxToken, Problem::TokenForNewHost));
         }
         Ok(())
     }
-}
-
-fn host_of(url: &str) -> Option<&str> {
-    influx_endpoint(url).map(|(host, _)| host)
 }
 
 /// What the login page posts.
@@ -562,6 +559,7 @@ mod tests {
         // base(): http://h:8086 with token "tok".
         assert_eq!(history("http://evil.example:8086", "", ""), Err(new));
         assert_eq!(history("http://10.0.0.9", "", ""), Err(new));
+        assert_eq!(history("http://h:9999", "", ""), Err(new), "another service on the same host");
         assert_eq!(history("http://h2:8086", "   ", ""), Err(new), "a blank token is no token");
         // The field missing altogether is the same.
         assert_eq!(run(Page::History, "influx_url=http%3A%2F%2Fevil"), Err(new));
@@ -579,8 +577,8 @@ mod tests {
 
     #[test]
     fn the_same_host_keeps_its_token() {
-        // Port, a trailing slash and letter case do not change the host.
-        for url in ["http://h:8086", "http://h", "http://h:9999", "http://H:8086/", "HTTP://h:1"] {
+        // A trailing slash and letter case do not change the server.
+        for url in ["http://h:8086", "http://H:8086/", "HTTP://h:8086"] {
             let got = history(url, "", "").unwrap();
             assert_eq!(got.influx.token.as_str(), "tok", "{url}");
             assert_eq!(got.influx.url.as_str(), url);
@@ -922,8 +920,8 @@ mod tests {
     #[test]
     fn influx_fields() {
         let h = Page::History;
-        let got = run(h, "influx_url=http%3A%2F%2Fh%3A8087%2F&influx_org=+org+&influx_bucket=air").unwrap();
-        assert_eq!(got.influx.url.as_str(), "http://h:8087/");
+        let got = run(h, "influx_url=http%3A%2F%2Fh%3A8086%2F&influx_org=+org+&influx_bucket=air").unwrap();
+        assert_eq!(got.influx.url.as_str(), "http://h:8086/");
         assert_eq!(got.influx.org.as_str(), "org");
         assert_eq!(got.influx.token.as_str(), "tok", "kept");
         fail(h, "influx_url=https%3A%2F%2Fh", Field::InfluxUrl, Problem::Invalid);

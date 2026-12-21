@@ -647,7 +647,7 @@ impl Dashboard {
         &mut self,
         d: &mut D,
         lang: Lang,
-        minutes_left: u8,
+        minutes_left: u16,
     ) -> Result<(), D::Error> {
         let s = strings(lang);
 

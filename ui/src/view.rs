@@ -183,7 +183,7 @@ pub enum LoginScreen {
     /// when the lock starts, so whoever is at the device sees it.
     Locked {
         /// Whole minutes until it unlocks (at least 1).
-        minutes_left: u8,
+        minutes_left: u16,
     },
 }
 

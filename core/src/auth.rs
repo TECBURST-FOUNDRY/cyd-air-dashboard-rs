@@ -11,7 +11,7 @@
 //! | a code is valid for | [`CODE_TTL_MS`], or until the right one is entered |
 //! | asking again while a code is shown | same code, same expiry |
 //! | wrong codes before the lock | [`MAX_FAILURES`], counted over all browsers; a new code does not reset the count |
-//! | lock | [`LOCK_MS`]: no codes, no logins; ends the count; the display shows a notice for the first [`LOCK_NOTICE_MS`] |
+//! | lock | [`LOCK_MS`], doubled with every further lock up to [`LOCK_DOUBLINGS`] times, until a login or a restart: no codes, no logins; ends the count; the display shows a notice for the first [`LOCK_NOTICE_MS`] |
 //! | session | 128-bit token, [`SESSION_IDLE_MS`] without a request, [`MAX_SESSIONS`] at a time (the oldest is replaced) |
 //!
 //! Codes and tokens are compared in constant time ([`ct_eq`]).
@@ -26,8 +26,11 @@ pub const CODE_DIGITS: usize = 6;
 pub const CODE_TTL_MS: u64 = 2 * 60 * 1000;
 /// Wrong codes after which the lock starts.
 pub const MAX_FAILURES: u8 = 6;
-/// How long the lock lasts (10 minutes).
+/// How long the first lock lasts (10 minutes).
 pub const LOCK_MS: u64 = 10 * 60 * 1000;
+/// How often the lock doubles while nobody logs in: up to 1280 minutes, so
+/// guessing around the clock succeeds with about 0.2 % a year.
+pub const LOCK_DOUBLINGS: u8 = 7;
 /// How long the display shows the lock notice after the lock starts
 /// (2 minutes, as long as a code).
 pub const LOCK_NOTICE_MS: u64 = CODE_TTL_MS;
@@ -123,7 +126,7 @@ pub enum Status {
     /// Locked after too many wrong codes.
     Locked {
         /// Whole minutes left, rounded up (at least 1).
-        minutes_left: u8,
+        minutes_left: u16,
     },
 }
 
@@ -142,7 +145,7 @@ pub enum VisibleLogin {
     /// why no code comes any more.
     Locked {
         /// Whole minutes left, rounded up (at least 1).
-        minutes_left: u8,
+        minutes_left: u16,
     },
 }
 
@@ -154,7 +157,7 @@ pub enum CodeRequest {
     /// No code while locked.
     Locked {
         /// Whole minutes left, rounded up (at least 1).
-        minutes_left: u8,
+        minutes_left: u16,
     },
 }
 
@@ -173,7 +176,7 @@ pub enum Login {
     /// Locked; also the answer to the wrong code that started the lock.
     Locked {
         /// Whole minutes left, rounded up (at least 1).
-        minutes_left: u8,
+        minutes_left: u16,
     },
 }
 
@@ -184,6 +187,8 @@ pub struct Auth {
     code: Option<Code>,
     failures: u8,
     locked_until_ms: Option<u64>,
+    /// Locks since the last login or start-up, the running one included.
+    locks: u8,
     /// In login order: the first is the oldest.
     sessions: Vec<Session, MAX_SESSIONS>,
 }
@@ -198,7 +203,7 @@ impl Auth {
     /// Nothing shown, nothing locked, nobody logged in.
     #[must_use]
     pub const fn new() -> Self {
-        Self { code: None, failures: 0, locked_until_ms: None, sessions: Vec::new() }
+        Self { code: None, failures: 0, locked_until_ms: None, locks: 0, sessions: Vec::new() }
     }
 
     /// Ends what has run out by `now_ms`: an expired code, a finished lock
@@ -214,10 +219,15 @@ impl Auth {
         self.sessions.retain(|s| now_ms.saturating_sub(s.last_seen_ms) < SESSION_IDLE_MS);
     }
 
-    fn minutes_left(&self, now_ms: u64) -> Option<u8> {
+    /// Length of the latest lock.
+    fn lock_ms(&self) -> u64 {
+        LOCK_MS << self.locks.saturating_sub(1).min(LOCK_DOUBLINGS)
+    }
+
+    fn minutes_left(&self, now_ms: u64) -> Option<u16> {
         let until = self.locked_until_ms?;
         let ms = until.saturating_sub(now_ms);
-        Some(u8::try_from(ms.div_ceil(60_000).max(1)).unwrap_or(u8::MAX))
+        Some(u16::try_from(ms.div_ceil(60_000).max(1)).unwrap_or(u16::MAX))
     }
 
     /// What a browser without a session would see now.
@@ -239,7 +249,7 @@ impl Auth {
     #[must_use]
     pub fn visible_login(&self, now_ms: u64) -> Option<VisibleLogin> {
         if let Some(until) = self.locked_until_ms.filter(|t| now_ms < *t) {
-            let started = until.saturating_sub(LOCK_MS);
+            let started = until.saturating_sub(self.lock_ms());
             return (now_ms < started.saturating_add(LOCK_NOTICE_MS))
                 .then(|| VisibleLogin::Locked { minutes_left: self.minutes_left(now_ms).unwrap_or(1) });
         }
@@ -297,6 +307,7 @@ impl Auth {
         if right {
             self.code = None;
             self.failures = 0;
+            self.locks = 0;
             let token = new_token(rng);
             if self.sessions.is_full() {
                 self.sessions.remove(0);
@@ -308,7 +319,8 @@ impl Auth {
         self.failures += 1;
         if self.failures >= MAX_FAILURES {
             self.code = None;
-            self.locked_until_ms = Some(now_ms.saturating_add(LOCK_MS));
+            self.locks = self.locks.saturating_add(1);
+            self.locked_until_ms = Some(now_ms.saturating_add(self.lock_ms()));
             return Login::Locked { minutes_left: self.minutes_left(now_ms).unwrap_or(1) };
         }
         Login::Wrong { attempts_left: MAX_FAILURES - self.failures }
@@ -564,6 +576,31 @@ mod tests {
             Some(VisibleLogin::Locked { minutes_left: 10 }),
             "the lock is shown, no code appears"
         );
+    }
+
+    #[test]
+    fn every_further_lock_is_twice_as_long_until_someone_logs_in() {
+        let mut a = Auth::new();
+        let mut now = 0;
+        let lock = |a: &mut Auth, now: u64| {
+            shown(a, now, 1);
+            for _ in 1..MAX_FAILURES {
+                a.login("2", now, &mut counter());
+            }
+            a.login("2", now, &mut counter())
+        };
+        for minutes in [10, 20, 40, 80, 160, 320, 640, 1280, 1280, 1280] {
+            assert_eq!(lock(&mut a, now), Login::Locked { minutes_left: minutes });
+            // The notice stays at 2 minutes however long the lock is.
+            assert!(a.visible_login(now + LOCK_NOTICE_MS - 1).is_some());
+            assert_eq!(a.visible_login(now + LOCK_NOTICE_MS), None);
+            now += u64::from(minutes) * MIN;
+            assert_eq!(a.status(now - 1), Status::Locked { minutes_left: 1 });
+            assert_eq!(a.status(now), Status::Idle);
+        }
+        shown(&mut a, now, 777_777);
+        assert!(matches!(a.login("777777", now, &mut counter()), Login::Granted(_)));
+        assert_eq!(lock(&mut a, now), Login::Locked { minutes_left: 10 });
     }
 
     #[test]

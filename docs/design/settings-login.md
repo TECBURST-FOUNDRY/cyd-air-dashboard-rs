@@ -33,18 +33,20 @@ network, and it is shown only while someone is logging in.
 | A code is valid for | 2 minutes, or until the right code is entered |
 | Asking again while a code is shown | keeps the same code and its expiry |
 | Wrong codes before the lock | 6, counted across all browsers; a new code does not reset the count |
-| Lock | 10 minutes: no codes, no logins. A restart (unplug and plug in) ends it at once |
+| Lock | 10 minutes, doubled with every further lock up to 1280 minutes: no codes, no logins. A restart (unplug and plug in) ends it at once |
+| The doubling resets | on a successful login, on restart |
 | Count resets | on a successful login, when the lock ends, on restart |
 | Session | 128-bit random token in a cookie, ends after 30 minutes without a request, on restart, or on *Log out* |
 | Sessions at a time | 2; a third login ends the oldest |
 
-Six guesses per ten minutes against a million codes means a guesser needs
-years. Asking for a code lights up the display, so does the start of a lock;
+Six guesses per lock against a million codes: because the lock doubles up to
+1280 minutes, someone guessing around the clock gets in with about 0.2 % a
+year. With a constant 10 minutes it would be about 27 %. Asking for a code lights up the display, so does the start of a lock;
 the 6th wrong code does not leave a dark display behind (see below). Waiting
 out the lock needs no access to the device, but restarting to skip it does.
 
 Someone in the same network can keep the login locked: one request for a code
-and 6 wrong guesses every 10 minutes. The owner then has to restart the
+and 6 wrong guesses each time a lock ends. The owner then has to restart the
 device to log in. They can also light the display for 2 minutes at a time by
 requesting codes. Open sessions are not affected by either.
 
