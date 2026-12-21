@@ -2,8 +2,14 @@
 //!
 //! The settings are split into several [`Page`]s, each served at its own path
 //! and posting only its own fields to that same path (see
-//! [`form`](crate::form)). The pages are plain server-rendered HTML with
-//! inline CSS and no JavaScript, with a navigation row on top.
+//! [`form`](crate::form)). The pages are plain server-rendered HTML without
+//! JavaScript. One markup has two shapes, made by [`STYLE`]: on a phone a
+//! top bar with a way back and an overview that is the menu, on a desktop a
+//! sidebar and panes.
+//!
+//! The style sheet is not part of the rendered page: the page has an empty
+//! `<style>` element, and the server sends [`STYLE`] from flash between the
+//! two halves of [`split_at_style`], so it takes no memory.
 //!
 //! The language of a page follows the browser ([`page_lang`] on the
 //! `Accept-Language` header) and has nothing to do with the display language,
@@ -19,6 +25,8 @@
 
 use core::fmt::{self, Write};
 
+use crate::air::{SensorState, rate_air};
+use crate::format::decimal;
 use crate::nearby::{Kind, Nearby};
 use crate::settings::{Field, FieldError, Location, MAX_NETWORKS, Problem, Settings};
 use crate::text::Lang;
@@ -180,6 +188,19 @@ pub struct ScanView<'a> {
     pub failed: bool,
 }
 
+/// The latest readings, for the top of the overview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// Degrees Celsius and relative humidity in percent.
+    pub climate: Option<(f32, f32)>,
+    /// State of the gas sensor; the gas values count only while it is usable.
+    pub state: SensorState,
+    /// Estimated CO₂ in ppm.
+    pub eco2: u16,
+    /// TVOC in ppb.
+    pub tvoc: u16,
+}
+
 /// What a page shows besides the settings.
 #[derive(Clone, Copy, Debug)]
 pub struct PageInfo<'a> {
@@ -196,6 +217,8 @@ pub struct PageInfo<'a> {
     /// The networks in range, listed on the WiFi page; without it the page
     /// has no such section.
     pub scan: Option<ScanView<'a>>,
+    /// The room air, shown on the overview; without it there is no such panel.
+    pub room: Option<Room>,
 }
 
 /// Writes `s` with `& < > " '` replaced, safe in text and in quoted
@@ -239,12 +262,21 @@ struct Words {
     request: &'static str,
     version: &'static str,
     address: &'static str,
+    stored: &'static str,
     is_set: &'static str,
     is_not_set: &'static str,
     clear: &'static str,
     on: &'static str,
     off: &'static str,
+    // Room air
+    room: &'static str,
+    temperature: &'static str,
+    humidity: &'static str,
+    eco2: &'static str,
+    /// Warming up, learning, error, missing.
+    sensor: [&'static str; 4],
     // WiFi
+    saved_title: &'static str,
     wifi_hint: &'static str,
     no_networks: &'static str,
     password_set: &'static str,
@@ -274,6 +306,7 @@ struct Words {
     owm_key: &'static str,
     location: &'static str,
     auto: &'static str,
+    auto_hint: &'static str,
     fixed: &'static str,
     city: &'static str,
     latitude: &'static str,
@@ -351,11 +384,18 @@ const EN: Words = Words {
     request: "Request",
     version: "Version",
     address: "Address",
+    stored: "Stored value",
     is_set: "set",
     is_not_set: "not set",
-    clear: "clear",
+    clear: "Delete the stored value",
     on: "on",
     off: "off",
+    room: "Room air",
+    temperature: "Temperature",
+    humidity: "Humidity",
+    eco2: "CO\u{2082} (estimated)",
+    sensor: ["Warming up", "Learning", "Sensor error", "No sensor"],
+    saved_title: "Saved networks",
     wifi_hint: "The device joins the strongest saved network in range.",
     no_networks: "No network saved yet.",
     password_set: "password set",
@@ -380,7 +420,8 @@ const EN: Words = Words {
     kinds: ["open", "password needed", "cannot be joined"],
     owm_key: "OpenWeatherMap API key",
     location: "Location",
-    auto: "Automatic (from IP address)",
+    auto: "Automatic",
+    auto_hint: "Automatic finds the place from the IP address.",
     fixed: "Fixed",
     city: "City name",
     latitude: "Latitude",
@@ -390,8 +431,8 @@ const EN: Words = Words {
     timezone: "Time zone",
     custom: "Custom",
     custom_rule: "Custom rule (POSIX TZ)",
-    brightness: "Brightness by day (5-100 %)",
-    night_brightness: "Brightness at night (0-100 %)",
+    brightness: "Brightness by day (5\u{2011}100\u{a0}%)",
+    night_brightness: "Brightness at night (0\u{2011}100\u{a0}%)",
     offset: "Temperature offset (\u{b0}C)",
     offset_short: "Temperature offset",
     offset_hint: "Added to the room temperature to make up for the sensor's own heat.",
@@ -451,11 +492,18 @@ const DE: Words = Words {
     request: "Anfrage",
     version: "Version",
     address: "Adresse",
+    stored: "Gespeicherter Wert",
     is_set: "gesetzt",
     is_not_set: "nicht gesetzt",
-    clear: "l\u{f6}schen",
+    clear: "Gespeicherten Wert l\u{f6}schen",
     on: "an",
     off: "aus",
+    room: "Raumluft",
+    temperature: "Temperatur",
+    humidity: "Luftfeuchte",
+    eco2: "CO\u{2082} (gesch\u{e4}tzt)",
+    sensor: ["W\u{e4}rmt auf", "Lernt ein", "Sensorfehler", "Kein Sensor"],
+    saved_title: "Gespeicherte Netze",
     wifi_hint: "Das Ger\u{e4}t verbindet sich mit dem st\u{e4}rksten gespeicherten Netz in Reichweite.",
     no_networks: "Noch kein Netz gespeichert.",
     password_set: "Passwort gesetzt",
@@ -480,7 +528,8 @@ const DE: Words = Words {
     kinds: ["offen", "Passwort n\u{f6}tig", "nicht verbindbar"],
     owm_key: "OpenWeatherMap-API-Schl\u{fc}ssel",
     location: "Standort",
-    auto: "Automatisch (per IP-Adresse)",
+    auto: "Automatisch",
+    auto_hint: "Automatisch ermittelt den Ort \u{fc}ber die IP-Adresse.",
     fixed: "Fest",
     city: "Ortsname",
     latitude: "Breitengrad",
@@ -490,8 +539,8 @@ const DE: Words = Words {
     timezone: "Zeitzone",
     custom: "Eigene",
     custom_rule: "Eigene Regel (POSIX TZ)",
-    brightness: "Helligkeit tags (5-100 %)",
-    night_brightness: "Helligkeit nachts (0-100 %)",
+    brightness: "Helligkeit tags (5\u{2011}100\u{a0}%)",
+    night_brightness: "Helligkeit nachts (0\u{2011}100\u{a0}%)",
     offset: "Temperatur-Korrektur (\u{b0}C)",
     offset_short: "Temperatur-Korrektur",
     offset_hint: "Wird zur Raumtemperatur addiert und gleicht die Eigenw\u{e4}rme des Sensors aus.",
@@ -538,45 +587,46 @@ const fn words(lang: Lang) -> &'static Words {
     }
 }
 
-const STYLE: &str = "body{margin:0;background:#080d1c;color:#e4ebf7;font:16px/1.4 system-ui,sans-serif}\
-main{max-width:34rem;margin:0 auto;padding:1rem}\
-nav{display:flex;flex-wrap:wrap;gap:.35rem;margin:0 0 .8rem}\
-nav a{padding:.4em .75em;border:1px solid #2a3b63;border-radius:6px;color:inherit;text-decoration:none;font-size:.95rem}\
-nav a[aria-current]{background:#2bd4f0;border-color:#2bd4f0;color:#04101a;font-weight:700}\
-h1,h2{color:#2bd4f0;margin:1.2em 0 .4em}h1{font-size:1.4rem;margin-top:.2em}h2{font-size:1.1rem;border-bottom:1px solid #1f2d4d}\
-label{display:block;margin:.6em 0 .2em}input,select{box-sizing:border-box;width:100%;padding:.55em;background:#111a33;\
-color:inherit;border:1px solid #2a3b63;border-radius:6px;font:inherit}\
-.c{display:inline-block;margin:.3em 1em .3em 0}.c input{width:auto;margin-right:.4em}\
-.s,.h,.f{color:#8d9bb8;font-size:.9rem;margin:.3em 0}.s b{color:#e4ebf7}\
-.n{border:1px solid;border-radius:6px;padding:.6em}.e{background:#3a1018;border-color:#ff6b6b}.ok{background:#0f2a1c;border-color:#3ddc84}\
-button{margin:1.5em 0 .5em;width:100%;padding:.8em;background:#2bd4f0;color:#04101a;border:0;border-radius:6px;font:inherit;font-weight:700}\
-.k{display:block;color:inherit;text-decoration:none;background:#111a33;border:1px solid #2a3b63;border-radius:8px;padding:.6rem 1rem;margin:.6rem 0}\
-.k h2{border:0;margin:0 0 .2em}.k p{margin:.1em 0;color:#8d9bb8}\
-.l{list-style:none;margin:0;padding:0}.l li{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.5rem 0;border-bottom:1px solid #1f2d4d}\
-.l form{margin:0}.l button{margin:0;width:auto;padding:.4em .8em;background:#3a1018;color:#ffb3b3;border:1px solid #ff6b6b}\
-.l small{display:block;color:#8d9bb8}.l em{color:#3ddc84;font-style:normal}\
-.l li{flex-wrap:wrap}.l .a{display:flex;gap:.4rem}.l .a input{width:8rem;padding:.4em}.l .a button{background:#2bd4f0;color:#04101a;border:0}\
-.o{background:none;color:#8d9bb8;border:1px solid #2a3b63}.lo{margin:1.5em 0 0}.lo button{margin:0}";
+/// The style sheet of every page. Contains no `</style`.
+pub const STYLE: &str = include_str!("web.css");
 
-/// Everything up to and including `<main>`.
-fn doc_start(out: &mut impl Write, w: &Words, title: &str) -> fmt::Result {
+/// The two halves of a rendered page between which [`STYLE`] belongs, or
+/// `None` for a text without a place for it. Nothing in front of that place
+/// comes from the settings or the network.
+#[must_use]
+pub fn split_at_style(page: &str) -> Option<(&str, &str)> {
+    const OPEN: &str = "<style>";
+    page.find(OPEN).map(|at| page.split_at(at + OPEN.len()))
+}
+
+/// Everything up to and including `<header>`. `class` is the shape of the
+/// page: `ho` the overview, `lg` the login, empty for the rest.
+fn doc_start(out: &mut impl Write, w: &Words, title: &str, class: &str) -> fmt::Result {
     write!(
         out,
         "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{title} - {}</title><style>{STYLE}</style></head><body><main>",
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\
+         <meta name=\"theme-color\" content=\"#0a0f1d\" media=\"(prefers-color-scheme:dark)\">\
+         <meta name=\"theme-color\" content=\"#f3f5f9\" media=\"(prefers-color-scheme:light)\">\
+         <title>{title} - {}</title><style></style></head><body class=\"{class}\"><header>",
         w.html_lang, w.app
     )
 }
 
+/// The top bar (with the way back, except on the overview) and the sidebar
+/// for wide windows, up to and including `<main>`.
 fn head(out: &mut impl Write, w: &Words, page: Page) -> fmt::Result {
-    doc_start(out, w, w.titles[page as usize])?;
-    out.write_str("<nav>")?;
+    let title = w.titles[page as usize];
+    doc_start(out, w, title, if page == Page::Home { "ho" } else { "" })?;
+    if page != Page::Home {
+        write!(out, "<a class=\"b\" href=\"/\" aria-label=\"{}\"></a>", w.titles[Page::Home as usize])?;
+    }
+    write!(out, "<h1>{title}</h1></header><nav><b>{}</b>", w.app)?;
     for p in Page::ALL {
         let current = if p == page { " aria-current=\"page\"" } else { "" };
         write!(out, "<a href=\"{}\"{current}>{}</a>", p.path(), w.nav[p as usize])?;
     }
-    write!(out, "</nav><h1>{}</h1>", w.titles[page as usize])
+    out.write_str("</nav><main>")
 }
 
 fn field_name(out: &mut impl Write, w: &Words, field: Field) -> fmt::Result {
@@ -681,12 +731,11 @@ fn checkbox(out: &mut impl Write, label: &str, name: &str, checked: bool) -> fmt
     write!(out, "<label class=\"c\"><input type=\"checkbox\" name=\"{name}\"{checked}>{label}</label>")
 }
 
-/// A write-only value: its status and the checkbox that clears it.
+/// A write-only value: its status and, if there is one, the switch that clears it.
 fn secret_status(out: &mut impl Write, w: &Words, is_set: bool, clear_name: &str) -> fmt::Result {
     let status = if is_set { w.is_set } else { w.is_not_set };
-    write!(out, "<p class=\"s\"><b>{status}</b> ")?;
-    checkbox(out, w.clear, clear_name, false)?;
-    out.write_str("</p>")
+    write!(out, "<p class=\"s\">{}: <b>{status}</b></p>", w.stored)?;
+    if is_set { checkbox(out, w.clear, clear_name, false) } else { Ok(()) }
 }
 
 fn select(out: &mut impl Write, label: &str, name: &str) -> fmt::Result {
@@ -698,12 +747,18 @@ fn option(out: &mut impl Write, value: &str, text: &str, selected: bool) -> fmt:
     write!(out, "<option value=\"{value}\"{selected}>{text}</option>")
 }
 
+/// One half of an either-or control.
+fn radio(out: &mut impl Write, name: &str, value: &str, text: &str, checked: bool) -> fmt::Result {
+    let checked = if checked { " checked" } else { "" };
+    write!(out, "<label><input type=\"radio\" name=\"{name}\" value=\"{value}\"{checked}>{text}</label>")
+}
+
 fn form_start(out: &mut impl Write, page: Page) -> fmt::Result {
     write!(out, "<form method=\"post\" action=\"{}\">", page.path())
 }
 
 fn form_end(out: &mut impl Write, w: &Words) -> fmt::Result {
-    write!(out, "<button type=\"submit\">{}</button></form>", w.save)
+    write!(out, "<div class=\"v\"><button type=\"submit\">{}</button></div></form>", w.save)
 }
 
 /// Writes one settings page, in `lang` (the browser's language, see
@@ -726,7 +781,7 @@ pub fn write_page(
     head(out, w, page)?;
     notice(out, w, info.notice)?;
     match page {
-        Page::Home => home(out, w, s, info)?,
+        Page::Home => home(out, w, lang, s, info)?,
         Page::Wifi => wifi(out, w, s, info)?,
         Page::Weather => weather(out, w, s)?,
         Page::Display => display(out, w, s)?,
@@ -735,7 +790,7 @@ pub fn write_page(
     }
     write!(
         out,
-        "<form class=\"lo\" method=\"post\" action=\"{LOGOUT_PATH}\"><button class=\"o\" type=\"submit\">{}</button></form>",
+        "</main><footer><form class=\"lo\" method=\"post\" action=\"{LOGOUT_PATH}\"><button type=\"submit\">{}</button></form>",
         w.log_out
     )?;
     footer(out, w, info)
@@ -783,7 +838,7 @@ fn footer(out: &mut impl Write, w: &Words, info: &PageInfo<'_>) -> fmt::Result {
     escape(out, info.version)?;
     write!(out, " \u{b7} {} ", w.address)?;
     escape(out, info.address)?;
-    out.write_str("</p></main></body></html>")
+    out.write_str("</p></footer></body></html>")
 }
 
 /// What the login page tells a browser without a session.
@@ -814,8 +869,8 @@ pub enum LoginView {
 /// Whatever `out` reports, e.g. a full buffer.
 pub fn write_login(out: &mut impl Write, lang: Lang, view: LoginView, info: &PageInfo<'_>) -> fmt::Result {
     let w = words(lang);
-    doc_start(out, w, w.login_title)?;
-    write!(out, "<h1>{}</h1>", w.login_title)?;
+    doc_start(out, w, w.login_title, "lg")?;
+    write!(out, "<p class=\"f\">{}</p><h1>{}</h1></header><main>", w.app, w.login_title)?;
     match view {
         LoginView::Start | LoginView::CodeShown => {}
         LoginView::Wrong { attempts_left: 1 } => {
@@ -833,25 +888,26 @@ pub fn write_login(out: &mut impl Write, lang: Lang, view: LoginView, info: &Pag
     }
     match view {
         LoginView::Start | LoginView::Expired => {
-            write!(out, "<p class=\"h\">{}</p>", w.login_intro)?;
+            write!(out, "<section><p class=\"h\">{}</p>", w.login_intro)?;
             write!(
                 out,
-                "<form method=\"post\" action=\"{LOGIN_PATH}\"><button name=\"request\" value=\"1\">{}</button></form>",
+                "<form method=\"post\" action=\"{LOGIN_PATH}\"><button name=\"request\" value=\"1\">{}</button></form></section>",
                 w.show_code
             )?;
         }
         LoginView::CodeShown | LoginView::Wrong { .. } => {
-            write!(out, "<p class=\"h\">{}</p>", w.code_shown)?;
+            write!(out, "<section><p class=\"h\">{}</p>", w.code_shown)?;
             write!(
                 out,
                 "<form method=\"post\" action=\"{LOGIN_PATH}\"><label>{}<input type=\"text\" name=\"code\" \
                  inputmode=\"numeric\" pattern=\"[0-9 ]*\" maxlength=\"12\" autocomplete=\"off\" autofocus required></label>\
-                 <button type=\"submit\">{}</button></form>",
+                 <button type=\"submit\">{}</button></form></section>",
                 w.code_label, w.log_in
             )?;
         }
         LoginView::Locked { .. } => {}
     }
+    out.write_str("</main><footer>")?;
     footer(out, w, info)
 }
 
@@ -866,14 +922,66 @@ fn signal_word(w: &Words, dbm: i8) -> &str {
 }
 
 fn card(out: &mut impl Write, w: &Words, page: Page) -> fmt::Result {
-    write!(out, "<a class=\"k\" href=\"{}\"><h2>{}</h2>", page.path(), w.titles[page as usize])
+    write!(
+        out,
+        "<a class=\"k\" href=\"{}\"><div><h2>{}</h2><div class=\"y\">",
+        page.path(),
+        w.titles[page as usize]
+    )
+}
+
+/// The room air: the rating with its advice, then the four values. What is
+/// not known shows as `--`, never as a number.
+fn room(out: &mut impl Write, w: &Words, lang: Lang, r: &Room) -> fmt::Result {
+    let level = r.state.usable().then(|| rate_air(r.eco2, r.tvoc));
+    let sensor = match r.state {
+        SensorState::Ok | SensorState::WarmUp => 0,
+        SensorState::StartUp => 1,
+        SensorState::Invalid => 2,
+        SensorState::Missing => 3,
+    };
+    match level {
+        Some(l) => write!(
+            out,
+            "<section class=\"m m{}\"><h2>{}</h2><p class=\"q1\">{}</p><p class=\"h\">{}</p>",
+            l.position(),
+            w.room,
+            l.word(lang),
+            l.advice(lang)
+        )?,
+        None => write!(
+            out,
+            "<section class=\"m\"><h2>{}</h2><p class=\"q1\">{}</p><p class=\"h\">{}</p>",
+            w.room,
+            w.sensor[sensor],
+            r.state.advice(lang).unwrap_or("")
+        )?,
+    }
+    let climate = |v: Option<f32>, decimals| v.map(|v| decimal(v, decimals, lang));
+    let gas = |v: u16| level.map(|_| decimal(f32::from(v), 0, lang));
+    out.write_str("<dl>")?;
+    for (name, value, unit) in [
+        (w.temperature, climate(r.climate.map(|c| c.0), 1), "\u{b0}C"),
+        (w.humidity, climate(r.climate.map(|c| c.1), 0), "%"),
+        (w.eco2, gas(r.eco2), "ppm"),
+        ("TVOC", gas(r.tvoc), "ppb"),
+    ] {
+        let value = value.as_deref().unwrap_or("--");
+        write!(out, "<div><dt>{name}</dt><dd>{value} <small>{unit}</small></dd></div>")?;
+    }
+    out.write_str("</dl></section>")
 }
 
 fn on_off(w: &Words, v: bool) -> &str {
     if v { w.on } else { w.off }
 }
 
-fn home(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> fmt::Result {
+fn home(out: &mut impl Write, w: &Words, lang: Lang, s: &Settings, info: &PageInfo<'_>) -> fmt::Result {
+    if let Some(r) = &info.room {
+        room(out, w, lang, r)?;
+    }
+    out.write_str("<div class=\"ks\">")?;
+
     // WiFi
     card(out, w, Page::Wifi)?;
     out.write_str("<p>")?;
@@ -891,7 +999,7 @@ fn home(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> f
     let n = s.networks.len();
     write!(
         out,
-        "</p><p>{}: {n} {}</p></a>",
+        "</p><p>{}: {n} {}</p></div></div></a>",
         w.saved_networks,
         if n == 1 { w.network_one } else { w.network_many }
     )?;
@@ -909,14 +1017,18 @@ fn home(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> f
         Location::Auto => out.write_str(w.auto)?,
         Location::Fixed { city, .. } => escape(out, city)?,
     }
-    out.write_str("</p></a>")?;
+    out.write_str("</p></div></div></a>")?;
 
     // Display
     card(out, w, Page::Display)?;
     let zone = TIMEZONES.iter().find(|(_, rule)| *rule == s.timezone.as_str()).map(|(label, _)| *label);
     write!(out, "<p>{}: {}</p><p>{}: ", w.display_language, lang_name(s.lang), w.timezone)?;
     escape(out, zone.unwrap_or(&s.timezone))?;
-    write!(out, "</p><p>{} % {}, {} % {}</p></a>", s.brightness, w.day, s.night_brightness, w.night)?;
+    write!(
+        out,
+        "</p><p>{} % {}, {} % {}</p></div></div></a>",
+        s.brightness, w.day, s.night_brightness, w.night
+    )?;
 
     // Sensor & alarm
     card(out, w, Page::Alarm)?;
@@ -934,11 +1046,11 @@ fn home(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> f
     } else {
         write!(out, "{:02}:00 - {:02}:00", s.quiet_from, s.quiet_to)?;
     }
-    out.write_str("</p></a>")?;
+    out.write_str("</p></div></div></a>")?;
 
     // History
     card(out, w, Page::History)?;
-    write!(out, "<p>{}: {}</p></a>", w.history_state, on_off(w, !s.influx.token.is_empty()))
+    write!(out, "<p>{}: {}</p></div></div></a></div>", w.history_state, on_off(w, !s.influx.token.is_empty()))
 }
 
 fn lang_name(lang: Lang) -> &'static str {
@@ -949,13 +1061,14 @@ fn lang_name(lang: Lang) -> &'static str {
 }
 
 fn wifi(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> fmt::Result {
-    write!(out, "<p class=\"h\">{}</p>", w.wifi_hint)?;
+    write!(out, "<div class=\"w2\"><section><h2>{}</h2><p class=\"h\">{}</p>", w.saved_title, w.wifi_hint)?;
     if s.networks.is_empty() {
         write!(out, "<p class=\"s\">{}</p>", w.no_networks)?;
     } else {
+        // A row opens to its remove button, so one stray tap removes nothing.
         out.write_str("<ul class=\"l\">")?;
         for (i, n) in s.networks.iter().enumerate() {
-            out.write_str("<li><span><b>")?;
+            out.write_str("<li><details name=\"n\"><summary><span><b>")?;
             escape(out, &n.ssid)?;
             write!(
                 out,
@@ -967,8 +1080,8 @@ fn wifi(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> f
             }
             write!(
                 out,
-                "</small></span><form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"index\" value=\"{i}\">\
-                 <button name=\"action\" value=\"remove\">{}</button></form></li>",
+                "</small></span></summary><form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"index\" value=\"{i}\">\
+                 <button class=\"d\" name=\"action\" value=\"remove\">{}</button></form></details></li>",
                 Page::Wifi.path(),
                 w.remove
             )?;
@@ -976,19 +1089,37 @@ fn wifi(out: &mut impl Write, w: &Words, s: &Settings, info: &PageInfo<'_>) -> f
         out.write_str("</ul>")?;
     }
     if s.networks.is_full() {
-        out.write_str("<p class=\"h\">")?;
+        out.write_str("</section><p class=\"n\">")?;
         networks_full(out, w)?;
-        return out.write_str("</p>");
+        return out.write_str("</p></div>");
     }
+    out.write_str("</section>")?;
     if let Some(scan) = &info.scan {
         nearby(out, w, s, info, scan)?;
     }
-    write!(out, "<h2>{}</h2>", w.add_network)?;
+    // With networks to choose from, typing a name is the exception: folded.
+    let open = if info.scan.is_some_and(|scan| !scan.list.is_empty()) { "" } else { " open" };
+    write!(out, "<section><details class=\"z\"{open}><summary><h2>{}</h2></summary>", w.add_network)?;
     form_start(out, Page::Wifi)?;
     out.write_str("<input type=\"hidden\" name=\"action\" value=\"add\">")?;
     text_input(out, w.ssid, "ssid", "", 32, " required autocapitalize=\"none\" autocomplete=\"off\"")?;
     password_input(out, w.password, "pass", 63, "new-password")?;
-    write!(out, "<p class=\"h\">{}</p><button type=\"submit\">{}</button></form>", w.password_hint, w.add)
+    write!(
+        out,
+        "<p class=\"h\">{}</p><button class=\"w\" type=\"submit\">{}</button></form></details></section></div>",
+        w.password_hint, w.add
+    )
+}
+
+/// Filled bars for a signal strength, 4 (excellent) to 1 (weak); the limits
+/// are those of [`signal_word`].
+fn signal_bars(dbm: i8) -> u8 {
+    match dbm {
+        -55.. => 4,
+        -67..=-56 => 3,
+        -75..=-68 => 2,
+        _ => 1,
+    }
 }
 
 /// "Networks nearby": every network in range with the way to add it, and the
@@ -1000,7 +1131,14 @@ fn nearby(
     info: &PageInfo<'_>,
     scan: &ScanView<'_>,
 ) -> fmt::Result {
-    write!(out, "<h2>{}</h2><p class=\"h\">", w.nearby)?;
+    write!(
+        out,
+        "<section class=\"nb\"><div class=\"t\"><h2>{}</h2><form method=\"post\" action=\"{}\">\
+         <input type=\"hidden\" name=\"action\" value=\"scan\"><button class=\"o\" type=\"submit\">{}</button></form></div><p class=\"h\">",
+        w.nearby,
+        Page::Wifi.path(),
+        w.scan_again
+    )?;
     match scan.age_secs {
         None if scan.failed => {}
         None => out.write_str(w.searching)?,
@@ -1017,24 +1155,30 @@ fn nearby(
         out.write_str("<ul class=\"l\">")?;
         for n in scan.list {
             let saved = s.networks.iter().any(|saved| saved.ssid == n.ssid);
-            out.write_str("<li><span><b>")?;
+            // A saved network has no form; neither has one that cannot be joined.
+            // (The section is not shown at all while the saved list is full.)
+            let joinable = !saved && n.kind != Kind::Unsupported;
+            // A protected network opens to its password field.
+            let folds = joinable && n.kind == Kind::Password;
+            out.write_str(if folds { "<li><details name=\"n\"><summary>" } else { "<li><div>" })?;
+            write!(out, "<i class=\"i i{}\"></i><span><b>", signal_bars(n.rssi))?;
             escape(out, &n.ssid)?;
             let kind = match n.kind {
                 Kind::Open => w.kinds[0],
                 Kind::Password => w.kinds[1],
                 Kind::Unsupported => w.kinds[2],
             };
-            write!(out, "</b><small>{} ({} dBm) \u{b7} {kind}", signal_word(w, n.rssi), n.rssi)?;
+            write!(out, "</b><small>{} \u{b7} ", signal_word(w, n.rssi))?;
             if saved {
-                write!(out, " \u{b7} {}", w.saved_network)?;
+                out.write_str(w.saved_network)?;
                 if info.network == Some(n.ssid.as_str()) {
                     write!(out, " \u{b7} <em>{}</em>", w.connected)?;
                 }
+            } else {
+                out.write_str(kind)?;
             }
-            out.write_str("</small></span>")?;
-            // A saved network has no form; neither has one that cannot be joined.
-            // (The section is not shown at all while the saved list is full.)
-            if !saved && n.kind != Kind::Unsupported {
+            out.write_str(if folds { "</small></span></summary>" } else { "</small></span>" })?;
+            if joinable {
                 write!(
                     out,
                     "<form class=\"a\" method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"ssid\" value=\"",
@@ -1042,56 +1186,55 @@ fn nearby(
                 )?;
                 escape(out, &n.ssid)?;
                 out.write_str("\">")?;
-                if n.kind == Kind::Password {
+                if folds {
                     write!(
                         out,
-                        "<input type=\"password\" name=\"pass\" minlength=\"8\" maxlength=\"63\" required autocomplete=\"new-password\" placeholder=\"{}\">",
+                        "<label>{}<input type=\"password\" name=\"pass\" minlength=\"8\" maxlength=\"63\" required autocomplete=\"new-password\"></label>",
                         w.password
                     )?;
                 }
                 // The button carries the action, so no hidden field for it.
                 write!(out, "<button name=\"action\" value=\"add\">{}</button></form>", w.add)?;
             }
-            out.write_str("</li>")?;
+            out.write_str(if folds { "</details></li>" } else { "</div></li>" })?;
         }
         out.write_str("</ul>")?;
     }
-    write!(
-        out,
-        "<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"action\" value=\"scan\"><button type=\"submit\">{}</button></form>",
-        Page::Wifi.path(),
-        w.scan_again
-    )
+    out.write_str("</section>")
 }
 
 fn weather(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
     form_start(out, Page::Weather)?;
+    out.write_str("<section>")?;
     password_input(out, w.owm_key, "owm_key", 64, "off")?;
     secret_status(out, w, !s.owm_key.is_empty(), "clear_owm_key")?;
 
-    write!(out, "<h2>{}</h2>", w.location)?;
+    write!(out, "</section><section><fieldset><legend>{}</legend><div class=\"g\">", w.location)?;
     let (fixed, city, lat, lon) = match &s.location {
         Location::Auto => (false, "", None, None),
         Location::Fixed { city, latitude, longitude } => {
             (true, city.as_str(), Some(*latitude), Some(*longitude))
         }
     };
-    select(out, w.location, "loc")?;
-    option(out, "auto", w.auto, !fixed)?;
-    option(out, "fixed", w.fixed, fixed)?;
-    out.write_str("</select></label>")?;
+    radio(out, "loc", "auto", w.auto, !fixed)?;
+    radio(out, "loc", "fixed", w.fixed, fixed)?;
+    // The style hides the fields of `x` while "automatic" is chosen.
+    write!(out, "</div></fieldset><p class=\"h\">{}</p><div class=\"x\">", w.auto_hint)?;
     text_input(out, w.city, "city", city, 32, "")?;
+    out.write_str("<div class=\"r\">")?;
     decimal_input(out, w.latitude, "lat", lat)?;
     decimal_input(out, w.longitude, "lon", lon)?;
+    out.write_str("</div></div></section>")?;
     form_end(out, w)
 }
 
 fn display(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
     form_start(out, Page::Display)?;
+    out.write_str("<section>")?;
     select(out, w.display_language, "lang")?;
     option(out, "en", lang_name(Lang::En), s.lang == Lang::En)?;
     option(out, "de", lang_name(Lang::De), s.lang == Lang::De)?;
-    write!(out, "</select></label><p class=\"h\">{}</p>", w.display_language_hint)?;
+    write!(out, "</select></label><p class=\"h\">{}</p></section><section>", w.display_language_hint)?;
     let known = TIMEZONES.iter().position(|(_, rule)| *rule == s.timezone.as_str());
     select(out, w.timezone, "tz")?;
     for (i, (label, _)) in TIMEZONES.iter().enumerate() {
@@ -1104,30 +1247,38 @@ fn display(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
     option(out, "custom", w.custom, known.is_none())?;
     out.write_str("</select></label>")?;
     text_input(out, w.custom_rule, "tz_custom", if known.is_none() { &s.timezone } else { "" }, 64, "")?;
+    out.write_str("</section><section><div class=\"r\">")?;
     number_input(out, w.brightness, "bright", s.brightness, 5, 100)?;
     number_input(out, w.night_brightness, "night_bright", s.night_brightness, 0, 100)?;
+    out.write_str("</div></section>")?;
     form_end(out, w)
 }
 
 fn alarm(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
     form_start(out, Page::Alarm)?;
+    out.write_str("<section>")?;
     decimal_input(out, w.offset, "offset", Some(s.temp_offset))?;
-    write!(out, "<p class=\"h\">{}</p>", w.offset_hint)?;
+    write!(out, "<p class=\"h\">{}</p></section><section>", w.offset_hint)?;
     checkbox(out, w.buzzer, "buzzer", s.buzzer)?;
     checkbox(out, w.click, "click", s.touch_click)?;
+    out.write_str("<div class=\"r\">")?;
     number_input(out, w.quiet_from, "quiet_from", s.quiet_from, 0, 23)?;
     number_input(out, w.quiet_to, "quiet_to", s.quiet_to, 0, 23)?;
+    out.write_str("</div></section>")?;
     form_end(out, w)
 }
 
 fn history(out: &mut impl Write, w: &Words, s: &Settings) -> fmt::Result {
     form_start(out, Page::History)?;
-    write!(out, "<p class=\"h\">{}</p>", w.history_hint)?;
+    out.write_str("<section>")?;
     text_input(out, w.url, "influx_url", &s.influx.url, 96, "")?;
     text_input(out, w.org, "influx_org", &s.influx.org, 32, "")?;
     text_input(out, w.bucket, "influx_bucket", &s.influx.bucket, 32, "")?;
+    out.write_str("</section><section>")?;
     password_input(out, w.token, "influx_token", 128, "off")?;
+    write!(out, "<p class=\"h\">{}</p>", w.history_hint)?;
     secret_status(out, w, !s.influx.token.is_empty(), "clear_influx_token")?;
+    out.write_str("</section>")?;
     form_end(out, w)
 }
 
@@ -1154,6 +1305,7 @@ mod tests {
         signal: None,
         notice: None,
         scan: None,
+        room: None,
     };
 
     fn with(notice: Notice) -> PageInfo<'static> {
@@ -1384,7 +1536,7 @@ mod tests {
                 assert!(html.starts_with("<!doctype html><html lang=\""), "{p:?}");
                 assert!(html.contains("name=\"viewport\""));
                 assert!(!html.contains("<script"));
-                assert!(html.ends_with("</main></body></html>"));
+                assert!(html.ends_with("</footer></body></html>"));
                 // Navigation lists every page once; only the current one is marked.
                 let nav = &html[html.find("<nav>").unwrap()..html.find("</nav>").unwrap()];
                 for q in Page::ALL {
@@ -1557,7 +1709,7 @@ mod tests {
         let st = Settings { quiet_to: 22, ..Settings::default() };
         let html = page(Page::Home, &st);
         assert!(html.contains("Not connected") && html.contains("Saved: 0 saved networks"));
-        assert!(html.contains("API key: not set") && html.contains("Location: Automatic (from IP address)"));
+        assert!(html.contains("API key: not set") && html.contains("Location: Automatic"));
         assert!(html.contains("Time zone: Europe/Berlin") && html.contains("Quiet hours: none"));
         assert!(html.contains("History: off") && html.contains("Buzzer: on"));
         let one =
@@ -1658,26 +1810,29 @@ mod tests {
         assert!(html.contains("<h2>Networks nearby</h2>") && html.contains("Searched 12 s ago"), "{html}");
         let nearby_part = &html[html.find("Networks nearby").unwrap()..html.find("Add network").unwrap()];
         assert_eq!(nearby_part.matches("<li>").count(), 4);
-        assert!(nearby_part.contains("<b>Hotel Open</b><small>excellent (-50 dBm) \u{b7} open</small>"));
-        assert!(nearby_part.contains("<b>Neighbour</b><small>good (-62 dBm) \u{b7} password needed</small>"));
-        assert!(nearby_part.contains("<b>Campus</b><small>weak (-80 dBm) \u{b7} cannot be joined</small>"));
-        assert!(nearby_part.contains("<b>Home WiFi</b><small>fair (-70 dBm) \u{b7} password needed \u{b7} saved \u{b7} <em>connected</em></small>"));
-        // Forms: saved (3) + open + password + scan + manual; none for the saved or unsupported entry.
+        assert!(nearby_part.contains("<b>Hotel Open</b><small>excellent \u{b7} open</small>"));
+        assert!(nearby_part.contains("<b>Neighbour</b><small>good \u{b7} password needed</small>"));
+        assert!(nearby_part.contains("<b>Campus</b><small>weak \u{b7} cannot be joined</small>"));
+        assert!(
+            nearby_part
+                .contains("<b>Home WiFi</b><small>fair \u{b7} saved \u{b7} <em>connected</em></small>")
+        );
+        // Forms: saved (3) + scan + open + password + manual; none for the saved or unsupported entry.
         let all = forms(&html);
         let adds: Vec<_> = all[3..].iter().map(|f| f.names().into_iter().collect::<Vec<_>>()).collect();
         assert_eq!(adds.len(), 4);
-        assert_eq!(adds[0], ["action", "ssid"], "open: one button");
-        assert_eq!(adds[1], ["action", "pass", "ssid"], "password: a field and the button");
-        assert_eq!(adds[2], ["action"], "search again");
+        assert_eq!(adds[0], ["action"], "search again");
+        assert_eq!(adds[1], ["action", "ssid"], "open: one button");
+        assert_eq!(adds[2], ["action", "pass", "ssid"], "password: a field and the button");
         assert_eq!(adds[3], ["action", "pass", "ssid"], "manual entry stays");
         assert!(all.iter().all(|f| f.action == "/wifi"));
         // Each form does what its row says.
-        let got = apply(Page::Wifi, &st, all[3].body().as_bytes()).unwrap();
+        let got = apply(Page::Wifi, &st, all[4].body().as_bytes()).unwrap();
         assert_eq!(got.settings.networks.last().unwrap(), &net("Hotel Open", ""));
-        let typed = all[4].body().replace("pass=", "pass=neighbour-pw");
+        let typed = all[5].body().replace("pass=", "pass=neighbour-pw");
         let got = apply(Page::Wifi, &st, typed.as_bytes()).unwrap();
         assert_eq!(got.settings.networks.last().unwrap(), &net("Neighbour", "neighbour-pw"));
-        let again = apply(Page::Wifi, &st, all[5].body().as_bytes()).unwrap();
+        let again = apply(Page::Wifi, &st, all[3].body().as_bytes()).unwrap();
         assert!(again.scan && !again.wifi_changed && again.settings == st);
         assert!(html.contains("type=\"password\" name=\"pass\"") && html.contains(" required"));
     }
@@ -1751,7 +1906,7 @@ mod tests {
             assert_eq!(hidden, [evil, evil.replace("1", "2").as_str()]);
             // Posting the open entry back saves exactly that name.
             let all = forms(&html);
-            let got = apply(Page::Wifi, &Settings::default(), all[0].body().as_bytes()).unwrap();
+            let got = apply(Page::Wifi, &Settings::default(), all[1].body().as_bytes()).unwrap();
             assert_eq!(got.settings.networks[0].ssid.as_str(), evil);
         }
     }
@@ -1849,7 +2004,7 @@ mod tests {
                 "worst case {lang:?}: {} of {PAGE_MAX} bytes, {rows} of {MAX_NEARBY} nearby rows",
                 out.len()
             );
-            assert!(out.ends_with("</main></body></html>"), "{lang:?}: cut off");
+            assert!(out.ends_with("</footer></body></html>"), "{lang:?}: cut off");
             assert!(out.contains("action=\"/logout\"") && out.contains("name=\"ssid\""), "{lang:?}");
             // Nothing is cut: every kept row is a whole <li>.
             assert_eq!(out.matches("<li>").count(), out.matches("</li>").count());
@@ -2084,7 +2239,8 @@ mod tests {
         let odd = page(Page::Display, &Settings { timezone: s("CET-1"), ..Settings::default() });
         assert!(odd.contains("<option value=\"custom\" selected>") && odd.contains("value=\"CET-1\""));
         let weather = page(Page::Weather, &Settings::default());
-        assert_eq!(weather.matches(" selected>").count(), 1, "the location kind");
+        assert!(weather.contains("name=\"loc\" value=\"auto\" checked>"));
+        assert_eq!(weather.matches(" checked>").count(), 1, "the location kind");
     }
 
     // --- the pages and the form agree ----------------------------------------------------------
@@ -2166,9 +2322,10 @@ mod tests {
                 pos = tag_end;
                 if tag.starts_with("<input ") {
                     let name = attr(tag, "name").unwrap();
-                    if attr(tag, "type").as_deref() == Some("checkbox") {
+                    let kind = attr(tag, "type");
+                    if matches!(kind.as_deref(), Some("checkbox" | "radio")) {
                         if tag.ends_with(" checked") {
-                            fields.push((name, "on".into()));
+                            fields.push((name, attr(tag, "value").unwrap_or_else(|| "on".into())));
                         }
                     } else {
                         fields.push((name, attr(tag, "value").unwrap_or_default()));
@@ -2213,7 +2370,8 @@ mod tests {
             // Names in the markup, not only in the submission (unchecked boxes are not submitted).
             let mut markup: BTreeSet<Text> = BTreeSet::new();
             for t in tags(&html, "<input ").chain(tags(&html, "<select ")) {
-                assert!(markup.insert(attr(&t, "name").unwrap()), "duplicate name in {t}");
+                let is_new = markup.insert(attr(&t, "name").unwrap());
+                assert!(is_new || attr(&t, "type").as_deref() == Some("radio"), "duplicate name in {t}");
             }
             let markup: BTreeSet<&str> = markup.iter().map(Text::as_str).collect();
             assert_eq!(markup, set(names), "{p:?}");
@@ -2298,6 +2456,53 @@ mod tests {
         assert_eq!(got.settings.influx, st.influx, "other pages are untouched");
     }
 
+    // --- style and room air --------------------------------------------------------------------
+
+    #[test]
+    fn the_style_goes_into_its_empty_element() {
+        assert!(!STYLE.contains("</"), "nothing in the style may end the element");
+        let mut pages: Vec<Text> = Page::ALL.iter().map(|p| render(*p, Lang::En, &filled(), &INFO)).collect();
+        pages.push(login(Lang::De, LoginView::Start));
+        for html in pages {
+            assert_eq!(html.matches("<style>").count(), 1);
+            let (before, after) = split_at_style(&html).unwrap();
+            assert!(before.ends_with("<style>") && after.starts_with("</style></head><body"));
+        }
+        assert_eq!(split_at_style("Forbidden"), None);
+        // An icon for every page.
+        for p in Page::ALL {
+            assert!(STYLE.contains(&std::format!("[href=\"{}\"]", p.path())), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn the_overview_shows_the_room_air() {
+        let room = Room { climate: Some((21.54, 47.6)), state: SensorState::Ok, eco2: 640, tvoc: 30 };
+        let html = |lang, room| render(Page::Home, lang, &filled(), &PageInfo { room: Some(room), ..INFO });
+        let en = html(Lang::En, room);
+        assert!(en.contains("class=\"m m1\"") && en.contains(">good</p>") && en.contains("All fine"), "{en}");
+        for value in ["21.5 <small>\u{b0}C", "48 <small>%", "640 <small>ppm", "30 <small>ppb"] {
+            assert!(en.contains(value), "{value}");
+        }
+        assert!(html(Lang::De, room).contains("21,5 <small>"));
+        // Without a usable sensor there is no rating and no number.
+        for (state, name) in [
+            (SensorState::WarmUp, "Warming up"),
+            (SensorState::StartUp, "Learning"),
+            (SensorState::Invalid, "Sensor error"),
+            (SensorState::Missing, "No sensor"),
+        ] {
+            let en = html(Lang::En, Room { climate: None, state, ..room });
+            assert!(en.contains(name) && en.contains("class=\"m\""), "{en}");
+            assert_eq!(en.matches("<dd>-- ").count(), 4);
+            assert!(!en.contains("640"));
+        }
+        // Only the overview has the panel, and only with readings.
+        assert!(!page(Page::Home, &filled()).contains("<dl>"));
+        let wifi = render(Page::Wifi, Lang::En, &filled(), &PageInfo { room: Some(room), ..INFO });
+        assert!(!wifi.contains("<dl>"));
+    }
+
     // --- login ---------------------------------------------------------------------------------
 
     fn login(lang: Lang, view: LoginView) -> Text {
@@ -2321,7 +2526,7 @@ mod tests {
             for view in VIEWS {
                 let html = login(lang, view);
                 assert!(html.starts_with("<!doctype html><html lang=\""), "{view:?}");
-                assert!(html.ends_with("</main></body></html>"));
+                assert!(html.ends_with("</footer></body></html>"));
                 assert!(html.contains("name=\"viewport\"") && !html.contains("<script"));
                 // No settings navigation, no log-out, no settings.
                 assert!(!html.contains("<nav>") && !html.contains(LOGOUT_PATH));

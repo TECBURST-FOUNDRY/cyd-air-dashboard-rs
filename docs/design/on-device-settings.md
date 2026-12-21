@@ -109,7 +109,7 @@ language makes the network jobs fetch again.
 - The WiFi page lists the networks in range (`core::nearby`: no hidden or
   control-character names, one entry per name, strongest first, at most 6).
   The page is written with `web::write_page_fitting`: if it does not fit
-  the 12 KiB page buffer (19 saved names made of `"` leave room for one row),
+  the 12 KiB page buffer (19 saved names made of `"` leave room for two rows),
   it is written again with fewer rows, never served cut off. The `connection`
   task owns the radio and scans on request (`SCAN_REQUEST`) at every wait,
   never while connecting; with no network saved it runs access point and an
@@ -117,6 +117,9 @@ language makes the network jobs fetch again.
   The web server asks for a scan before it takes the page buffer: on
   `GET /wifi` when the list is older than 30 s, and on `POST action=scan`
   (*Search again*), waiting up to 6 s. Both need a session.
+- The style sheet (`core/src/web.css`) is sent from flash between the two
+  halves of the page (`web::split_at_style`), so it takes none of the buffer
+  and no second request, which could be refused while both sockets are busy.
 - A network added from the list is posted as `action=add` like a typed one.
 
 ### Display

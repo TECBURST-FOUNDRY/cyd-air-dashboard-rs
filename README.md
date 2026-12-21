@@ -140,7 +140,13 @@ All settings live on the device and are changed in a web browser. No app, no acc
 
 A code is valid for 2 minutes; asking again while it is shown keeps the same code. After 6 wrong codes (counted over all browsers) login is locked for 10 minutes; unplugging and plugging in the device ends the lock at once. When the lock starts, the display shows a notice ("Settings login locked", minutes left, restart) for 2 minutes, so whoever is at the device sees it; after that it stays dark until the lock ends. A session ends after 30 minutes without a request, on *Log out* or on restart; two sessions can be open at a time, a third login ends the oldest.
 
-The settings are split into pages (WiFi, Weather, Display, Sensor & alarm, History) with an overview, in your browser's language. Changes take effect immediately, without a restart. Passwords and keys are write-only, even when logged in. The page shows whether one is set, never the value: leave the field empty to keep it, tick *clear* to remove it. Pointing the InfluxDB URL at another host needs the token entered again, so a stored token is never sent to a server it was not typed for.
+The overview shows the room air and leads to the pages WiFi, Weather, Display, Sensor & alarm and History, in your browser's language and its light or dark theme. On a phone it works like an app: the overview is the menu, every page has a way back on top. A wide window gets a sidebar and panes. It is plain HTML and CSS served by the device, without JavaScript.
+
+<img src="docs/images/web-phone-home.png" width="200" alt="Settings overview on a phone"> <img src="docs/images/web-phone-wifi.png" width="200" alt="WiFi page on a phone"> <img src="docs/images/web-desktop.png" width="430" alt="Settings overview in a desktop window">
+
+*Sample data, written by `core/examples/web_preview.rs`.*
+
+Changes take effect immediately, without a restart. Passwords and keys are write-only, even when logged in. The page shows whether one is set, never the value: leave the field empty to keep it, switch on *Delete the stored value* to remove it. Pointing the InfluxDB URL at another host needs the token entered again, so a stored token is never sent to a server it was not typed for.
 
 If none of your networks can be reached for about a minute, for example after moving or a new router, the hotspot opens again until the device is back online. The normal screens stay; the **Device** screen then shows the hotspot name, a QR code to join it and `192.168.4.1`. Join it, log in and choose the new network from the list. The list comes from a scan (opening the page scans when it is older than 30 s; *Search again* scans anew). Enterprise, WEP and other networks the device cannot join are listed but cannot be added. Some hotel and airport networks ask for a login on a web page; the device cannot do that, so it joins without internet (air quality works, time and weather do not), and a phone on such a network may not be able to reach the settings page.
 
@@ -210,7 +216,7 @@ flowchart LR
 
 | Crate | Role | Tests |
 |---|---|---|
-| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 252 unit tests + doc test |
+| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 254 unit tests + doc test |
 | [`drivers`](drivers) | Device drivers on `embedded-hal` 1.0 traits, with bounded waits instead of endless busy loops. | bus traffic checked with `embedded-hal-mock` |
 | [`ui`](ui) | Draws a plain `View` struct onto any `embedded-graphics` target: the panel on the device, an image on the host. | render tests and PNG previews |
 | [`firmware`](firmware) | The glue: one Embassy task per device, sharing small values. | built in CI for `xtensa-esp32-none-elf` |
@@ -239,6 +245,12 @@ See every screen without hardware. This renders all screens in both languages, p
 
 ```bash
 cd ui && cargo run --example preview -- /tmp/preview
+```
+
+The settings pages, as HTML files to open in a browser:
+
+```bash
+cd core && cargo run --example web_preview -- /tmp/web-preview
 ```
 
 CI runs on every pull request:

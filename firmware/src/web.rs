@@ -9,14 +9,18 @@
 //! even seeing settings needs a session: a `POST` from another site is refused first, then the session cookie is
 //! checked, and without one `GET` shows the login page and `POST` answers 403.
 
-use crate::{settings, state::AUTH, wifi};
+use crate::{
+    settings,
+    state::{AUTH, READINGS},
+    wifi,
+};
 use core::fmt::Write as _;
 use cyd_core::{
     auth::{CodeRequest, Login, Status},
     form::{self, LoginForm},
     http::{self, HttpError, SessionCookie},
     settings::{Field, FieldError, Problem},
-    web::{self, LOGIN_PATH, LOGOUT_PATH, LoginView, Notice, Page, PageInfo, ScanView},
+    web::{self, LOGIN_PATH, LOGOUT_PATH, LoginView, Notice, Page, PageInfo, Room, ScanView},
 };
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex as AsyncMutex};
@@ -148,6 +152,7 @@ async fn handle(
                 .map(|taken| u32::try_from(taken.elapsed().as_secs()).unwrap_or(u32::MAX)),
             failed: scan.as_ref().is_some_and(|s| s.failed),
         }),
+        room: (path == Page::Home.path()).then(room),
     };
 
     // Another name for the device (the hotspot answers every DNS query with
@@ -233,19 +238,38 @@ async fn handle(
             }
         }
     }
+    // The style sheet goes out from flash, between the halves of the page.
+    let (first, style, rest) = match web::split_at_style(page) {
+        Some((first, rest)) => (first, web::STYLE, rest),
+        None => (page.as_str(), "", ""),
+    };
     if head.is_empty() {
-        let _ = http::write_response_header(&mut head, 200, "text/html; charset=utf-8", page.len());
+        let length = first.len() + style.len() + rest.len();
+        let _ = http::write_response_header(&mut head, 200, "text/html; charset=utf-8", length);
     }
     socket
         .write_all(head.as_bytes())
         .await
         .map_err(|_| ServeError::Connection)?;
-    socket
-        .write_all(page.as_bytes())
-        .await
-        .map_err(|_| ServeError::Connection)?;
+    for part in [first, style, rest] {
+        socket
+            .write_all(part.as_bytes())
+            .await
+            .map_err(|_| ServeError::Connection)?;
+    }
     socket.flush().await.map_err(|_| ServeError::Connection)?;
     Ok(())
+}
+
+/// The latest readings for the overview.
+fn room() -> Room {
+    let now = READINGS.get();
+    Room {
+        climate: now.climate.map(|c| (c.temperature, c.humidity)),
+        state: now.air.state,
+        eco2: now.air.eco2,
+        tvoc: now.air.tvoc,
+    }
 }
 
 /// Whether this request needs a fresh scan: `GET /wifi` with a list older
