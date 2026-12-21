@@ -216,7 +216,7 @@ flowchart LR
 
 | Crate | Role | Tests |
 |---|---|---|
-| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 258 unit tests + doc test |
+| [`core`](core) | All decisions without hardware: air, humidity and temperature ratings, the alarm state machine with hysteresis, cooldown and quiet hours, POSIX time zones, OpenWeatherMap and ip-api parsers, HTTP/1.0, SNTP, InfluxDB line protocol, the settings format and validation, the settings page and its form parsing, the settings login (code, lock, sessions), captive-portal DNS, every string in English and German. `no_std`, no allocator, no `unsafe`. | 259 unit tests + doc test |
 | [`drivers`](drivers) | Device drivers on `embedded-hal` 1.0 traits, with bounded waits instead of endless busy loops. | bus traffic checked with `embedded-hal-mock` |
 | [`ui`](ui) | Draws a plain `View` struct onto any `embedded-graphics` target: the panel on the device, an image on the host. | render tests and PNG previews |
 | [`firmware`](firmware) | The glue: one Embassy task per device, sharing small values. | built in CI for `xtensa-esp32-none-elf` |
