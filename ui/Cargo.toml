@@ -2,7 +2,7 @@
 name         = "cyd-ui"
 version      = "0.2.0"
 edition      = "2024"
-license      = "MIT OR Apache-2.0"
+license      = "AGPL-3.0-only"
 repository   = "https://github.com/TECBURST-FOUNDRY/cyd-air-dashboard-rs"
 description  = "Screens of the CYD air dashboard, rendered to any embedded-graphics target, with anti-aliased Noto Sans"
 rust-version = "1.95"
