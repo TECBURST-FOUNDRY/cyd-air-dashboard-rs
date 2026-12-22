@@ -52,8 +52,8 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
 
       # Rule ci-cleanup: nothing a run creates may live without a lifetime,
-      # and a schedule must sit on the default branch or it never fires
-      # (sve-cluster#567, #568). Canonical copy: sve-cluster scripts/ci-cleanup-guard.py.
+      # and a schedule must sit on the default branch or it never fires.
+      # scripts/ci-cleanup-guard.py is a copy shared by several repositories.
       # Placed before setup-python on purpose: the self-test runs the guard in a clean environment,
       # where the toolcache Python cannot find its libpython; the system python3 can.
       - name: The cleanup guard catches what it must (fixtures)

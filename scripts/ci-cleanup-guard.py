@@ -42,8 +42,8 @@ ignore[<check>] <reason>" on the step's first line or the line above it.
 
 Python 3 standard library only: the runner image has no YAML module, so the
 scanner reads the indentation of well-formed workflow files (actionlint runs
-first and guarantees that). Canonical copy: SVE-Videouberwachung-GmbH/sve-cluster,
-scripts/ci-cleanup-guard.py; every other copy is identical.
+first and guarantees that). This file is a copy shared by several repositories;
+the code is the same in all of them.
 """
 import json
 import os
