@@ -206,8 +206,6 @@ pub struct Room {
 pub struct PageInfo<'a> {
     /// Firmware version.
     pub version: &'a str,
-    /// Address of this page, e.g. `192.168.1.20`.
-    pub address: &'a str,
     /// The WiFi network the device is connected to, if any.
     pub network: Option<&'a str>,
     /// Signal strength of that connection in dBm, if known.
@@ -261,7 +259,6 @@ struct Words {
     problems: [&'static str; 7],
     request: &'static str,
     version: &'static str,
-    address: &'static str,
     stored: &'static str,
     is_set: &'static str,
     is_not_set: &'static str,
@@ -383,7 +380,6 @@ const EN: Words = Words {
     ],
     request: "Request",
     version: "Version",
-    address: "Address",
     stored: "Stored value",
     is_set: "set",
     is_not_set: "not set",
@@ -491,7 +487,6 @@ const DE: Words = Words {
     ],
     request: "Anfrage",
     version: "Version",
-    address: "Adresse",
     stored: "Gespeicherter Wert",
     is_set: "gesetzt",
     is_not_set: "nicht gesetzt",
@@ -836,8 +831,6 @@ pub fn write_page_fitting<const N: usize>(
 fn footer(out: &mut impl Write, w: &Words, info: &PageInfo<'_>) -> fmt::Result {
     write!(out, "<p class=\"f\">{} ", w.version)?;
     escape(out, info.version)?;
-    write!(out, " \u{b7} {} ", w.address)?;
-    escape(out, info.address)?;
     out.write_str("</p></footer></body></html>")
 }
 
@@ -1298,15 +1291,8 @@ mod tests {
         String::try_from(v).unwrap()
     }
 
-    const INFO: PageInfo<'static> = PageInfo {
-        version: "1.2.3",
-        address: "192.168.1.20",
-        network: None,
-        signal: None,
-        notice: None,
-        scan: None,
-        room: None,
-    };
+    const INFO: PageInfo<'static> =
+        PageInfo { version: "1.2.3", network: None, signal: None, notice: None, scan: None, room: None };
 
     fn with(notice: Notice) -> PageInfo<'static> {
         PageInfo { notice: Some(notice), ..INFO }
@@ -1545,11 +1531,11 @@ mod tests {
                 assert_eq!(nav.matches("aria-current=\"page\"").count(), 1);
                 let marked = tags(nav, "<a ").find(|a| a.contains("aria-current")).unwrap();
                 assert_eq!(attr(&marked, "href").unwrap(), p.path());
-                // One heading, also in the <title>; footer with version and address.
+                // One heading, also in the <title>; footer with the version.
                 assert_eq!(html.matches("<h1>").count(), 1);
                 let h1 = &html[html.find("<h1>").unwrap() + 4..html.find("</h1>").unwrap()];
                 assert!(html.contains(&std::format!("<title>{h1} - ")), "{h1}");
-                assert!(html.contains("1.2.3") && html.contains("192.168.1.20"));
+                assert!(html.contains("1.2.3"));
                 // No page has more than the forms it needs (Home none), plus the log-out button.
                 let forms = html.matches("<form ").count() - html.matches("<form class=\"lo\"").count();
                 assert_eq!(forms == 0, p == Page::Home, "{p:?}");
@@ -1977,10 +1963,8 @@ mod tests {
     /// The page with everything at its worst: returns what the firmware's
     /// strategy ([`write_page_fitting`]) made and how many nearby rows it kept.
     fn worst_page(lang: Lang, list: &[Nearby]) -> (String<PAGE_MAX>, usize) {
-        let address = "http://255.255.255.255/";
         let connected = worst_saved().networks[7].ssid.clone();
         let info = PageInfo {
-            address,
             network: Some(&connected),
             signal: Some(-70),
             notice: Some(longest_notice(lang)),
@@ -2102,7 +2086,7 @@ mod tests {
         st.location = Location::Fixed { city: s("</title><b onload=x>"), latitude: 0.0, longitude: 0.0 };
         st.timezone = s("\"><i>");
         st.influx.url = s("javascript:\"'");
-        let info = PageInfo { network: Some(evil), version: "<v>", address: "\"a\"", ..INFO };
+        let info = PageInfo { network: Some(evil), version: "<v>", ..INFO };
         for lang in LANGS {
             for p in Page::ALL {
                 let html = render(p, lang, &st, &info);
@@ -2531,7 +2515,7 @@ mod tests {
                 // No settings navigation, no log-out, no settings.
                 assert!(!html.contains("<nav>") && !html.contains(LOGOUT_PATH));
                 assert_eq!(html.matches("<h1>").count(), 1);
-                assert!(html.contains("1.2.3") && html.contains("192.168.1.20"));
+                assert!(html.contains("1.2.3"));
                 // Every form posts to the login page.
                 for f in forms(&html) {
                     assert_eq!(f.action, LOGIN_PATH);

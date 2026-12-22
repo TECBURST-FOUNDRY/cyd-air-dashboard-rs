@@ -25,6 +25,8 @@
 
 <img src="docs/images/web-phone-home.png" width="170" alt="Settings on a phone"> <img src="docs/images/web-phone-wifi.png" width="170" alt="WiFi page on a phone"> <img src="docs/images/web-desktop.png" width="470" alt="Settings in a desktop window">
 
+*All pictures show sample data.*
+
 ## Hardware
 
 - **ESP32-2432S028R**, the "Cheap Yellow Display"
