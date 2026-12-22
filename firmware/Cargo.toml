@@ -3,7 +3,7 @@ edition      = "2024"
 name         = "cyd-air-dashboard"
 rust-version = "1.95"
 version      = "0.2.0"
-license      = "MIT OR Apache-2.0"
+license      = "AGPL-3.0-only"
 repository   = "https://github.com/TECBURST-FOUNDRY/cyd-air-dashboard-rs"
 
 [[bin]]

@@ -129,5 +129,5 @@ left alone, so requests that only ask for codes cannot light it up.
 ## Not in scope
 
 - HTTPS. Someone who can read the WiFi traffic can still read a session
-  cookie; the README says so.
+  cookie; `SECURITY.md` says so.
 - Logins that survive a restart.
