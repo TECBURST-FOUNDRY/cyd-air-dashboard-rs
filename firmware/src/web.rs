@@ -145,7 +145,6 @@ async fn handle(
         .flatten();
     let mut info = PageInfo {
         version: env!("CARGO_PKG_VERSION"),
-        address: &address,
         network: signal.as_ref().map(|(ssid, _)| ssid.as_str()),
         signal: signal.as_ref().map(|(_, rssi)| *rssi),
         notice: saved.then_some(Notice::Saved),

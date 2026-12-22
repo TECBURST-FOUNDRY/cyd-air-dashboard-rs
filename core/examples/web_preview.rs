@@ -47,7 +47,6 @@ fn main() -> io::Result<()> {
     ];
     let info = PageInfo {
         version: env!("CARGO_PKG_VERSION"),
-        address: "http://192.168.1.52/",
         network: Some("Home"),
         signal: Some(-48),
         notice: None,
