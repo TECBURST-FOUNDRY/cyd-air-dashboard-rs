@@ -76,7 +76,7 @@ fn view(lang: Lang, screen: Screen) -> View {
             url: s("http://192.168.1.50/"),
             network: s("Home WiFi"),
             rssi: Some(-55),
-            version: "0.2.0",
+            version: "0.2.1",
             hotspot: None,
         },
         setup: None,
@@ -165,7 +165,7 @@ fn device_screen_without_an_address_renders_and_recovers() {
         url: String::new(),
         network: String::new(),
         rssi: None,
-        version: "0.2.0",
+        version: "0.2.1",
         hotspot: None,
     };
     let mut d = Counter { pixels: 0 };
@@ -198,7 +198,7 @@ fn fallback_view(lang: Lang, screen: Screen) -> View {
         url: String::new(),
         network: String::new(),
         rssi: None,
-        version: "0.2.0",
+        version: "0.2.1",
         hotspot: Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") }),
     };
     v
@@ -221,7 +221,7 @@ fn the_fallback_hotspot_is_on_the_device_screen_and_the_others_stay() {
             url: String::new(),
             network: String::new(),
             rssi: None,
-            version: "0.2.0",
+            version: "0.2.1",
             hotspot: None,
         };
         Dashboard::new().render(&mut hot, &fallback_view(lang, Screen::Device)).unwrap();

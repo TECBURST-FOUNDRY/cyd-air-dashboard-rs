@@ -56,7 +56,7 @@ fn sample(lang: Lang, screen: Screen) -> View {
             url: s("http://192.168.1.50/"),
             network: s("Home WiFi"),
             rssi: Some(-55),
-            version: "0.2.0",
+            version: "0.2.1",
             hotspot: None,
         },
         setup: None,
@@ -120,7 +120,7 @@ fn main() {
         url: String::new(),
         network: String::new(),
         rssi: None,
-        version: "0.2.0",
+        version: "0.2.1",
         hotspot: None,
     };
     save(&offline, &format!("{dir}/device-offline.png"));
@@ -135,7 +135,7 @@ fn main() {
             url: String::new(),
             network: String::new(),
             rssi: None,
-            version: "0.2.0",
+            version: "0.2.1",
             hotspot: Some(SetupInfo { ssid: s("CYD-Air-1A2B"), url: s("http://192.168.4.1/") }),
         };
         let tag = if lang == Lang::De { "de" } else { "en" };
